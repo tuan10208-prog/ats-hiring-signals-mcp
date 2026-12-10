@@ -1,0 +1,12 @@
+.git/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+snapshots/
+storage/
+apify_storage/
+.env
+COMMERCIAL_VIABILITY_AUDIT.json
+WAR_ROOM_SPEC.md
+evidence/

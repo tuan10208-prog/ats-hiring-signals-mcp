@@ -1,0 +1,66 @@
+{
+  "title": "ATS Hiring Signals & Tech Stack Radar Input",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "companies": {
+      "title": "Target Companies (Domain, ATS URL, or Slug)",
+      "type": "array",
+      "description": "List of company domains (e.g. 'linear.app', 'datadoghq.com'), explicit ATS URLs (e.g. 'https://jobs.lever.co/palantir'), or board slugs (e.g. 'stripe', 'anthropic', 'BoschGroup'). Customer domains are never fetched directly.",
+      "editor": "stringList",
+      "prefill": ["stripe", "linear", "https://jobs.lever.co/palantir"]
+    },
+    "onlyNewJobs": {
+      "title": "Only Return New Jobs (KV Snapshot Diff)",
+      "type": "boolean",
+      "description": "Compare against the named Key-Value Store ('ats-hiring-snapshots') and emit only newly posted jobs since the previous run.",
+      "default": false
+    },
+    "maxJobsPerCompany": {
+      "title": "Max Jobs per Company",
+      "type": "integer",
+      "description": "Maximum number of matched jobs to extract and bill per company (1 to 500).",
+      "default": 50,
+      "minimum": 1,
+      "maximum": 500
+    },
+    "includeHiringSignals": {
+      "title": "Synthesize Company Hiring Signals",
+      "type": "boolean",
+      "description": "Generate company-level hiring signal records (department velocity, seniority mix, remote/hybrid share, compensation coverage, tech stack demand) when >=1 job is extracted.",
+      "default": true
+    },
+    "departmentFilter": {
+      "title": "Department / Team Filter (optional)",
+      "type": "array",
+      "description": "Case-insensitive substrings to filter jobs by department or team (e.g. ['Engineering', 'Product']).",
+      "editor": "stringList"
+    },
+    "keywordFilter": {
+      "title": "Keyword / Skill Filter (optional)",
+      "type": "array",
+      "description": "Case-insensitive terms matched against title, department, location, and description text (e.g. ['Rust', 'PyTorch', 'Kubernetes']).",
+      "editor": "stringList"
+    },
+    "includeWorkableDetails": {
+      "title": "Workable Full Descriptions (?details=true Feature Flag)",
+      "type": "boolean",
+      "description": "Feature flag controlling Workable v1 widget '?details=true' expansion for full job descriptions and tech stack extraction.",
+      "default": true
+    },
+    "baselineOnly": {
+      "title": "Baseline Only (Start Monitoring From Now)",
+      "type": "boolean",
+      "description": "Record the whole current board as already seen in the snapshot WITHOUT returning or billing any job. Run once before scheduling onlyNewJobs monitoring if you do not want the existing backlog. Without this flag, only jobs actually delivered are marked as seen, so jobs cut by maxJobsPerCompany are delivered on later runs.",
+      "default": false
+    },
+    "monitorKey": {
+      "title": "Snapshot Namespace Key (for onlyNewJobs Diff)",
+      "type": "string",
+      "description": "Named snapshot namespace inside the 'ats-hiring-snapshots' Key-Value Store.",
+      "default": "default-hiring-monitor",
+      "editor": "textfield"
+    }
+  },
+  "required": ["companies"]
+}

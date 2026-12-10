@@ -1,0 +1,7 @@
+{
+  "companies": [
+    "linear"
+  ],
+  "maxJobsPerCompany": 5,
+  "includeHiringSignals": true
+}

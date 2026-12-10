@@ -1,0 +1,92 @@
+# ATS Hiring Signals & Tech Stack Radar (`aurelia-labs/ats-hiring-signals-mcp`)
+
+Turn any **company watchlist** (domains, ATS URLs, or slugs) into **newly posted jobs (`onlyNewJobs` KV diff) + structured company hiring signals & tech stack radar** — zero browser overhead.
+Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruiters**, and **Workable** (`<= 512MB` RAM, `certifi`-pinned TLS), built for GTM/RevOps pipelines, recruiting workflows, and **MCP clients**.
+
+---
+
+## Core Architecture & Engineering Guarantees
+
+- **5 Official Public ATS Adapters:**
+  - **Greenhouse** (`boards-api.greenhouse.io`): fetches `?content=true` and decodes entities via `html.unescape`.
+  - **Lever US & EU** (`api.lever.co` & `api.eu.lever.co`): combines `descriptionPlain + lists[] + additionalPlain`.
+  - **Ashby** (`api.ashbyhq.com`): fetches `?includeCompensation=true` and extracts structured salary bands & equity flags.
+  - **SmartRecruiters** (`api.smartrecruiters.com`): paginates `limit=100` summaries, applies stage-1 filters (`departmentFilter`, `onlyNewJobs`, metadata keywords) first, and fetches details concurrently with `ThreadPoolExecutor(6)`.
+  - **Workable** (`apply.workable.com`): v1 widget API with `?details=true` gated behind the `includeWorkableDetails` feature flag.
+- **Strict Tier-0 + Tier-2 Discovery (`SlugOwnershipVerifier`):**
+  - Never fetches customer marketing domains (zero Tier-1 HTML crawling).
+  - Restricts outbound HTTP strictly to allowlisted ATS API hosts with **redirects disabled** and DNS public-IP pinning.
+  - Verifies board ownership via `SlugOwnershipVerifier` (`absolute_url` host check, normalized board name match, and stripped slug `>= 4` chars after removing `hq/app/ai/io` suffixes).
+- **Streaming Memory & Decompression Safety:**
+  - Streams `gzip`/`deflate` responses via `zlib.decompressobj` with a hard **35 MB** post-decompression ceiling.
+  - Enforces `board-concurrency=1` whenever payload size exceeds **3 MB**, and deletes raw payloads immediately after filtering (`del raw`).
+- **Single-Pass Tech Stack Radar:**
+  - Extracts normalized technologies via **one pre-compiled lookaround regex** (`TECH_STACK_REGEX`) engineered for linear-time execution (`< 0.5s` on adversarial 1 MB payloads).
+- **Politeness, Privacy & Provenance:**
+  - Identifiable `User-Agent`, strict `<= 2 req/s/host` rate limiting, `429` + `Retry-After` backoff propagation, **recruiter PII stripping** (drops `creator`/contact objects and redacts emails/phones/personal LinkedIn profiles), and canonical `source_url` preservation.
+- **Honest Pay-Per-Event Billing & `onlyNewJobs` KV Diff:**
+  - Persists seen job IDs in the named Key-Value Store (`ats-hiring-snapshots`) for incremental runs (`onlyNewJobs: true`).
+  - **Snapshot invariant:** a job ID is stored as "seen" only if that job was actually delivered (pushed and billed). Jobs cut by `maxJobsPerCompany`, filtered out, whose SmartRecruiters detail fetch failed, or not billed because the budget ran out stay "new" and are returned by the next run. To skip the existing backlog, run once with `baselineOnly: true` (CLI: `--baseline --snapshot-dir DIR`), which records the whole board and returns/bills nothing.
+  - **Time budget:** SmartRecruiters detail fetches are rate-limited (<= 2 req/s/host, so 500 details ≈ 250 s). Detail fetching runs in bounded batches and stops cleanly at the Actor deadline (`ACTOR_TIMEOUT_AT` minus 45 s; default timeout 900 s) or at the 55 s MCP call budget, returning partial results flagged `deadline_reached`; the rest arrives on the next `onlyNewJobs` run.
+  - Charges `job_extracted` right before pushing each job (stopping immediately at budget limit without unbilled pushes) and charges `company_signal_synthesized` **only when `>= 1` job was extracted and non-empty hiring signals were synthesized**.
+  - Exports `COMPANY_SIGNALS.json` and `HIRING_SIGNALS_REPORT.md` to the default Key-Value Store.
+
+---
+
+## Pay-Per-Event (PPE) Pricing — Optional Cloud Hosting
+
+> **Free MIT Local Edition vs. Optional Cloud:** The local **stdio MCP server** (`python -m src.mcp_server`) and **local CLI** (`python -m src.main`) are **100% free and open-source under the [MIT License](LICENSE)** (zero credits, zero charges). Hosted **Apify Store** execution (`apify.com/aurelia-labs/ats-hiring-signals-mcp` / `mcp.apify.com`) is an **optional managed cloud** deployment billed per event:
+
+| Event | Price (USD) | Role | Description |
+|---|---:|---|---|
+| `apify-actor-start` | `$0.00005` | Synthetic (platform) | Charged automatically on run start by Apify (never manually charged in code). |
+| `job_extracted` | `$0.002` | **Primary Event** | Charged per normalized, PII-scrubbed job pushed to dataset (`onlyNewJobs` delivers deltas only, deduplicated across board aliases). |
+| `company_signal_synthesized` | `$0.01` | Secondary Event | Charged per company hiring signal synthesized when `>= 1` matched job is extracted. |
+
+---
+
+## 1-Click MCP Setup
+
+### Local JSON-RPC 2.0 Stdio MCP (`src/mcp_server.py`) — Free (MIT)
+
+```json
+{
+  "mcpServers": {
+    "ats-hiring-signals": {
+      "command": "python",
+      "args": ["-m", "src.mcp_server"]
+    }
+  }
+}
+```
+
+### Local CLI — Free (MIT, 0 credits)
+
+```bash
+python -m src.main stripe linear.app https://jobs.lever.co/palantir --max-jobs 25 --snapshot-dir ./snapshots
+```
+
+### Remote Streamable HTTP MCP (`mcp.apify.com`) — Optional Hosted Cloud
+
+```json
+{
+  "mcpServers": {
+    "apify-ats-hiring-signals": {
+      "url": "https://mcp.apify.com?tools=aurelia-labs/ats-hiring-signals-mcp"
+    }
+  }
+}
+```
+
+---
+
+## CI / Official MCP Registry Publishing (Optional)
+
+The GitHub Actions OIDC workflow template is stored at [`templates/github-workflows/publish-mcp.yml`](templates/github-workflows/publish-mcp.yml). To enable automated CI publishing to the Official MCP Registry, refresh your GitHub CLI token with workflow permissions and copy the template into `.github/workflows/`:
+
+```bash
+gh auth refresh -s workflow
+mkdir -p .github/workflows
+cp templates/github-workflows/publish-mcp.yml .github/workflows/publish-mcp.yml
+```
+

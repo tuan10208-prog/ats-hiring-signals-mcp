@@ -1,0 +1,16 @@
+{
+  "actorSpecification": 1,
+  "name": "ats-hiring-signals-mcp",
+  "title": "ATS Hiring Signals & Tech Stack Radar (MCP/n8n)",
+  "description": "Turn any company watchlist into new jobs (onlyNewJobs KV diff) + structured hiring signals & tech stack radar across Greenhouse, Lever (US/EU), Ashby, SmartRecruiters, and Workable. Pure HTTP (<=512MB RAM, zero browser), Tier-0/Tier-2 SlugOwnershipVerifier, PII stripping, and MCP ready.",
+  "version": "1.0",
+  "buildTag": "latest",
+  "defaultRunOptions": {
+    "build": "latest",
+    "timeoutSecs": 900,
+    "memoryMbytes": 512
+  },
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "dockerfile": "../Dockerfile"
+}

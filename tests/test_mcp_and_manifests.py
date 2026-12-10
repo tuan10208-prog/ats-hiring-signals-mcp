@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Unit tests for JSON-RPC 2.0 MCP server and Apify/MCP Registry manifests."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tomllib
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.http_client import ATSHttpClient, PerHostRateLimiter  # noqa: E402
+from src.mcp_server import handle_mcp_request  # noqa: E402
+
+
+class McpAndManifestTests(unittest.TestCase):
+    def test_actor_json_title_and_output_schema_invariants(self) -> None:
+        actor_json = json.loads((ROOT / ".actor" / "actor.json").read_text(encoding="utf-8"))
+        self.assertLessEqual(len(actor_json["title"]), 63, "Apify title must be <= 63 chars")
+        self.assertEqual(actor_json["name"], "ats-hiring-signals-mcp")
+        self.assertEqual(actor_json["defaultRunOptions"]["memoryMbytes"], 512)
+        self.assertEqual(actor_json["input"], "./input_schema.json")
+        self.assertEqual(actor_json["output"], "./output_schema.json")
+        self.assertIn("watchlist", actor_json["description"].lower())
+        self.assertIn("new jobs", actor_json["description"].lower())
+        self.assertIn("hiring signals", actor_json["description"].lower())
+
+        input_schema = json.loads((ROOT / ".actor" / "input_schema.json").read_text(encoding="utf-8"))
+        for req_prop in (
+            "companies",
+            "onlyNewJobs",
+            "maxJobsPerCompany",
+            "includeHiringSignals",
+            "departmentFilter",
+            "keywordFilter",
+        ):
+            self.assertIn(req_prop, input_schema["properties"])
+
+        output_schema = json.loads((ROOT / ".actor" / "output_schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(output_schema["actorOutputSchemaVersion"], 1)
+        self.assertIn("results", output_schema["properties"])
+        self.assertIn("companySignalsJson", output_schema["properties"])
+        self.assertIn("hiringSignalsReport", output_schema["properties"])
+
+        ppe = json.loads((ROOT / ".actor" / "pay_per_event.json").read_text(encoding="utf-8"))
+        self.assertEqual(ppe["apify-actor-start"]["eventPriceUsd"], 0.00005)
+        self.assertTrue(ppe["apify-actor-start"]["isOneTimeEvent"])
+        self.assertEqual(ppe["job_extracted"]["eventPriceUsd"], 0.002)
+        self.assertTrue(ppe["job_extracted"]["isPrimaryEvent"])
+        self.assertEqual(ppe["company_signal_synthesized"]["eventPriceUsd"], 0.01)
+        self.assertFalse(ppe["company_signal_synthesized"]["isPrimaryEvent"])
+
+        dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+        self.assertIn(".venv/", dockerignore)
+        self.assertIn(".git/", dockerignore)
+        self.assertIn("evidence/", dockerignore)
+
+        license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", license_text)
+        self.assertIn("Copyright (c) 2026 tuan10208-prog", license_text)
+
+        smoke_input = json.loads((ROOT / ".actor" / "smoke_input.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(smoke_input["companies"]), 1)
+        self.assertIn(smoke_input["companies"][0], input_schema["properties"]["companies"]["prefill"])
+        self.assertLessEqual(smoke_input["maxJobsPerCompany"], 10)
+
+    def test_server_json_matches_pyproject_and_mcp_server(self) -> None:
+        server_json = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        init_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        assert init_resp is not None
+        self.assertEqual(server_json["version"], pyproject["project"]["version"])
+        self.assertEqual(server_json["version"], init_resp["result"]["serverInfo"]["version"])
+        self.assertEqual(server_json["name"], "io.github.tuan10208-prog/ats-hiring-signals-mcp")
+        self.assertLessEqual(len(server_json["description"]), 100)
+        self.assertEqual(
+            server_json["remotes"],
+            [{"type": "streamable-http", "url": "https://mcp.apify.com?tools=aurelia-labs/ats-hiring-signals-mcp"}],
+        )
+
+    def test_mcp_stdio_tools_list_and_call(self) -> None:
+        list_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        assert list_resp is not None
+        tool_names = [t["name"] for t in list_resp["result"]["tools"]]
+        self.assertIn("extract_ats_hiring_signals", tool_names)
+        self.assertIn("discover_company_ats", tool_names)
+
+        def mock_transport(url: str, headers: dict[str, str], timeout: float):
+            if "api.ashbyhq.com/posting-api/job-board/linear" in url:
+                body = json.dumps(
+                    {
+                        "jobs": [
+                            {
+                                "id": "j1",
+                                "title": "Product Engineer",
+                                "department": "Product",
+                                "team": "Core",
+                                "location": "Remote",
+                                "isListed": True,
+                                "isRemote": True,
+                                "publishedAt": "2026-12-09T00:00:00Z",
+                                "jobUrl": "https://jobs.ashbyhq.com/linear/j1",
+                                "descriptionPlain": "TypeScript, React, GraphQL",
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+                pos = [0]
+
+                def read_fn(n: int) -> bytes:
+                    out = body[pos[0] : pos[0] + n]
+                    pos[0] += len(out)
+                    return out
+
+                return 200, {}, read_fn, lambda: None
+            return 404, {}, lambda n: b"", lambda: None
+
+        client = ATSHttpClient(rate_limiter=PerHostRateLimiter(max_rps=1000.0), transport=mock_transport)
+        call_resp = handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "extract_ats_hiring_signals", "arguments": {"companies": ["linear"]}},
+            },
+            client=client,
+        )
+        assert call_resp is not None
+        self.assertFalse(call_resp["result"]["isError"])
+        payload = json.loads(call_resp["result"]["content"][0]["text"])
+        self.assertEqual(payload["companies"][0]["ats_provider"], "ashby")
+        self.assertEqual(len(payload["companies"][0]["jobs"]), 1)
+        self.assertIn("hiring_signal", payload["companies"][0])
+
+
+if __name__ == "__main__":
+    unittest.main()

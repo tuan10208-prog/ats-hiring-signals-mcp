@@ -1,0 +1,25 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "ATS Hiring Signals & Tech Stack Radar Output",
+  "description": "Normalized PII-scrubbed ATS job records with extracted tech stacks, company hiring signals, and executive Markdown/JSON exports.",
+  "properties": {
+    "results": {
+      "type": "string",
+      "title": "ATS Jobs & Hiring Signals Dataset",
+      "description": "Default dataset containing extracted job items (record_type='job') and synthesized company hiring intelligence (record_type='company_signal').",
+      "template": "{{links.apiDefaultDatasetUrl}}/items"
+    },
+    "companySignalsJson": {
+      "type": "string",
+      "title": "Company Hiring Signals JSON",
+      "description": "Aggregated company hiring signals across all billed companies.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/COMPANY_SIGNALS.json"
+    },
+    "hiringSignalsReport": {
+      "type": "string",
+      "title": "Executive Hiring Signals Report (Markdown)",
+      "description": "Markdown summary table and strategic hiring breakdown by company, ATS provider, department velocity, and tech stack.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/HIRING_SIGNALS_REPORT.md"
+    }
+  }
+}

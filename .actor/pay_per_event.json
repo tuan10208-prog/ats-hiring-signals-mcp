@@ -1,0 +1,23 @@
+{
+  "apify-actor-start": {
+    "eventTitle": "Actor start",
+    "eventDescription": "Platform-managed synthetic startup fee charged once per Actor run (never manually charged in code).",
+    "eventPriceUsd": 0.00005,
+    "isPrimaryEvent": false,
+    "isOneTimeEvent": true
+  },
+  "job_extracted": {
+    "eventTitle": "Job extracted",
+    "eventDescription": "Per normalized, PII-scrubbed ATS job record pushed to the dataset (new postings only when onlyNewJobs=true).",
+    "eventPriceUsd": 0.002,
+    "isPrimaryEvent": true,
+    "isOneTimeEvent": false
+  },
+  "company_signal_synthesized": {
+    "eventTitle": "Company hiring signal synthesized",
+    "eventDescription": "Per company-level hiring signal record synthesized when at least one matched job is extracted.",
+    "eventPriceUsd": 0.01,
+    "isPrimaryEvent": false,
+    "isOneTimeEvent": false
+  }
+}
