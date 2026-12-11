@@ -79,6 +79,10 @@ python -m src.main stripe linear.app https://jobs.lever.co/palantir --max-jobs 2
 }
 ```
 
+### Ready-to-Import n8n Automation Template (Daily Hiring & Tech-Stack Slack Alert)
+
+Import [`templates/n8n/ats-competitor-hiring-slack-alert.n8n.json`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/templates/n8n/ats-competitor-hiring-slack-alert.n8n.json) directly into **n8n** (`Workflows -> Import from File`), set `APIFY_API_TOKEN` and `SLACK_WEBHOOK_URL`, and get daily incremental (`onlyNewJobs: true`) competitor hiring & tech-stack alerts across Greenhouse, Lever, Ashby, SmartRecruiters, Workable, and Workday CXS.
+
 ---
 
 ## CI / Official MCP Registry Publishing (Optional)
