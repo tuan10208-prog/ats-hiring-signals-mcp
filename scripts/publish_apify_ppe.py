@@ -138,9 +138,19 @@ def validate_publish_bundle(root: Path) -> list[str]:
     mem_mb = (actor_cfg.get("defaultRunOptions") or {}).get("memoryMbytes")
     if mem_mb != 512:
         errors.append(f"actor.json defaultRunOptions.memoryMbytes must be 512 (got {mem_mb!r})")
-    actor_desc = str(actor_cfg.get("description") or "").lower()
-    if "watchlist" not in actor_desc or "new jobs" not in actor_desc or "hiring signals" not in actor_desc:
-        errors.append("actor.json description must highlight company watchlist -> new jobs + hiring signals")
+    raw_actor_desc = str(actor_cfg.get("description") or "").strip()
+    if not raw_actor_desc or len(raw_actor_desc) > 270 or raw_actor_desc.endswith(","):
+        errors.append(f"actor.json description must be 1..270 chars without trailing comma (got {len(raw_actor_desc)})")
+    actor_desc = raw_actor_desc.lower()
+    if "onlynewjobs" not in actor_desc or "jobs" not in actor_desc or "hiring signals" not in actor_desc:
+        errors.append("actor.json description must highlight onlyNewJobs -> ATS jobs + hiring signals")
+
+    seo_title = str(actor_cfg.get("seoTitle") or "").strip()
+    if not seo_title or len(seo_title) > 60:
+        errors.append(f"actor.json seoTitle must be 1..60 chars (got {len(seo_title)})")
+    seo_desc = str(actor_cfg.get("seoDescription") or "").strip()
+    if not seo_desc or len(seo_desc) > 155 or seo_desc.endswith(","):
+        errors.append(f"actor.json seoDescription must be 1..155 chars without trailing comma (got {len(seo_desc)})")
 
     input_cfg = _load_json(input_path)
     if "companies" not in (input_cfg.get("properties") or {}) or "companies" not in (input_cfg.get("required") or []):
@@ -295,6 +305,8 @@ def build_actor_payloads(root: Path, *, categories: list[str] | None = None) -> 
         "name": str(actor_cfg["name"]),
         "title": str(actor_cfg["title"]),
         "description": str(actor_cfg["description"]),
+        "seo_title": str(actor_cfg.get("seoTitle") or ""),
+        "seo_description": str(actor_cfg.get("seoDescription") or ""),
         "version_number": ver_num,
         "build_tag": build_tag,
         "categories": categories or list(DEFAULT_CATEGORIES),
@@ -347,7 +359,7 @@ def publish_actor(
     actor_client = client.actor(actor_slug)
     existing = actor_client.get()
 
-    common_meta = {
+    common_meta: dict[str, Any] = {
         "title": payloads["title"],
         "description": payloads["description"],
         "categories": payloads["categories"],
@@ -358,6 +370,10 @@ def publish_actor(
         "example_run_input_body": payloads["example_run_input_body"],
         "example_run_input_content_type": payloads["example_run_input_content_type"],
     }
+    if payloads.get("seo_title"):
+        common_meta["seo_title"] = payloads["seo_title"]
+    if payloads.get("seo_description"):
+        common_meta["seo_description"] = payloads["seo_description"]
 
     if existing is None:
         created = client.actors().create(name=payloads["name"], is_public=False, **common_meta)

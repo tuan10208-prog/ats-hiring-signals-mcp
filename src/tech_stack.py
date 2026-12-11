@@ -431,14 +431,85 @@ TECH_CATEGORIES: dict[str, str] = {
     "Splunk": "observability",
 }
 
+# Linear-time social-proof / customer-list / investor-list boilerplate filter so SaaS company intros
+# (e.g. "platform of choice for 50,000 companies (including OpenAI, Coinbase, and Ramp)", "trusted by ...",
+# "backed by ...", "customers include ...", "companies like OpenAI...") do not contaminate tech_stack.
+_SOCIAL_PROOF_RE: re.Pattern[str] = re.compile(
+    r"(?i)"
+    r"(?:"
+    r"\b(?:trusted|loved|chosen|adopted|backed|funded)\s+by\b(?:[^.\n]|\.(?!\s|$)){0,350}"
+    r"|\b(?:used|relied\s+on)\s+by\s+(?:more\s+than|over|thousands\s+of|hundreds\s+of|millions\s+of|\d|leading\b|top\b|the\s+world)(?:[^.\n]|\.(?!\s|$)){0,350}"
+    r"|\b(?:platform|tool|product|software|infrastructure|solution|system)\s+of\s+choice\s+for\b(?:[^.\n]|\.(?!\s|$)){0,350}"
+    r"|\b(?:customers|clients|investors|backers)\s+include\b(?:[^.\n]|\.(?!\s|$)){0,350}"
+    r"|\b(?:companies|customers|clients|enterprises|organizations|startups|brands|unicorns|industry\s+leaders|market\s+leaders)"
+    r"\s*(?:,\s*|\s+|\(\s*)(?:including|such\s+as|like|ranging\s+from|e\.g\.?,?)\b[^.\n);]{0,260}\)?"
+    r")"
+)
 
-def extract_tech_stack(text: str) -> list[str]:
-    """Extract sorted unique canonical technologies from job text using ONE pre-compiled lookaround regex."""
+_SELF_LEGAL_SUFFIX_RE: re.Pattern[str] = re.compile(
+    r"\b(?:inc|incorporated|llc|ltd|limited|corp|corporation|gmbh|ag|sa|plc|pbc|group|holdings|technologies|technology|labs)\b",
+    re.IGNORECASE,
+)
+
+
+def strip_social_proof_boilerplate(text: str) -> str:
+    """Remove customer-list, investor-list, and social-proof clauses prior to tech stack matching."""
+    if not text:
+        return ""
+    return _SOCIAL_PROOF_RE.sub(" ", text)
+
+
+def _norm_alnum(val: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", val.lower())
+
+
+def _build_self_exclusion_norms(exclude_company: str = "", exclude_slug: str = "") -> frozenset[str]:
+    """Derive normalized self-brand tokens from company name and board_slug (>=3 chars)."""
+    norms: set[str] = set()
+    for raw in (exclude_company, exclude_slug):
+        cleaned = (raw or "").strip()
+        if not cleaned:
+            continue
+        candidates = [cleaned]
+        # Workday board_slug format: "{tenant}.wd{N}/{site}" -> extract tenant
+        if "/" in cleaned and ".wd" in cleaned.lower():
+            candidates.append(cleaned.split(".", 1)[0])
+        elif "." in cleaned:
+            candidates.append(cleaned.split(".", 1)[0])
+
+        for cand in candidates:
+            full = _norm_alnum(cand)
+            if len(full) >= 3:
+                norms.add(full)
+                hq_stripped = re.sub(r"(?:hq|app)$", "", full)
+                if len(hq_stripped) >= 3:
+                    norms.add(hq_stripped)
+            no_legal = _norm_alnum(_SELF_LEGAL_SUFFIX_RE.sub(" ", cand))
+            if len(no_legal) >= 3:
+                norms.add(no_legal)
+                no_legal_hq = re.sub(r"(?:hq|app)$", "", no_legal)
+                if len(no_legal_hq) >= 3:
+                    norms.add(no_legal_hq)
+    return frozenset(norms)
+
+
+def extract_tech_stack(
+    text: str,
+    *,
+    exclude_company: str = "",
+    exclude_slug: str = "",
+    strip_boilerplate: bool = True,
+) -> list[str]:
+    """Extract unique canonical technologies in first-seen order using ONE pre-compiled lookaround regex."""
     if not text:
         return []
+    scan_text = strip_social_proof_boilerplate(text) if strip_boilerplate else text
+    excluded_norms = _build_self_exclusion_norms(exclude_company, exclude_slug)
     found: dict[str, None] = {}
-    for m in TECH_STACK_REGEX.finditer(text):
+    for m in TECH_STACK_REGEX.finditer(scan_text):
         raw = m.group(0).strip()
         canon = _CANONICAL_NAMES.get(raw.lower(), raw)
+        if excluded_norms and _norm_alnum(canon) in excluded_norms:
+            continue
         found.setdefault(canon, None)
     return list(found.keys())

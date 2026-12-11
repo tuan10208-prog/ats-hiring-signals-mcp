@@ -36,7 +36,7 @@ Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruite
 
 ## Pay-Per-Event (PPE) Pricing — Optional Cloud Hosting
 
-> **Free MIT Local Edition vs. Optional Cloud:** The local **stdio MCP server** (`python -m src.mcp_server`) and **local CLI** (`python -m src.main`) are **100% free and open-source under the [MIT License](LICENSE)** (zero credits, zero charges). Hosted **Apify Store** execution (`apify.com/aurelia-labs/ats-hiring-signals-mcp` / `mcp.apify.com`) is an **optional managed cloud** deployment billed per event:
+> **Free MIT Local Edition vs. Optional Cloud:** The local **stdio MCP server** (`python -m src.mcp_server`) and **local CLI** (`python -m src.main`) are **100% free and open-source under the [MIT License](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/LICENSE)** (zero credits, zero charges). Hosted **Apify Store** execution ([`apify.com/aurelia-labs/ats-hiring-signals-mcp`](https://apify.com/aurelia-labs/ats-hiring-signals-mcp) / [`mcp.apify.com`](https://mcp.apify.com?tools=aurelia-labs/ats-hiring-signals-mcp)) is an **optional managed cloud** deployment billed per event:
 
 | Event | Price (USD) | Role | Description |
 |---|---:|---|---|
@@ -83,7 +83,7 @@ python -m src.main stripe linear.app https://jobs.lever.co/palantir --max-jobs 2
 
 ## CI / Official MCP Registry Publishing (Optional)
 
-The GitHub Actions OIDC workflow template is stored at [`templates/github-workflows/publish-mcp.yml`](templates/github-workflows/publish-mcp.yml). To enable automated CI publishing to the Official MCP Registry, refresh your GitHub CLI token with workflow permissions and copy the template into `.github/workflows/`:
+The GitHub Actions OIDC workflow template is stored at [`templates/github-workflows/publish-mcp.yml`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/templates/github-workflows/publish-mcp.yml). To enable automated CI publishing to the Official MCP Registry, refresh your GitHub CLI token with workflow permissions and copy the template into `.github/workflows/`:
 
 ```bash
 gh auth refresh -s workflow

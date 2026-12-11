@@ -4,12 +4,81 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 import json
+import re
 from typing import Any
 
 from .adapters import CompanyExtractionResult, _parse_iso_or_epoch_ts
 from .tech_stack import TECH_CATEGORIES
+
+_NON_TECHNICAL_ROLE_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"account\s+executive|account\s+manager|sales\s+development|business\s+development|"
+    r"sales\s+representative|sales\s+manager|sales\s+director|regional\s+sales|enterprise\s+sales|"
+    r"sdr|bdr|accountant|accounting|controller|tax\b|payroll|treasury|auditor|bookkeeper|"
+    r"recruiter|recruiting|talent\s+acquisition|sourcer|people\s+partner|hrbp|human\s+resources|"
+    r"general\s+counsel|legal\s+counsel|counsel|paralegal|attorney|compliance\s+officer|"
+    r"executive\s+assistant|administrative|office\s+manager|receptionist|workplace\s+coordinator|"
+    r"customer\s+support|customer\s+care|onboarding\s+specialist|renewals?|collections|"
+    r"copywriter|social\s+media|public\s+relations|communications\s+manager|events\s+manager|"
+    r"field\s+marketing|brand\s+marketing|partner\s+manager|channel\s+sales|alliances"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_TECHNICAL_OR_PRODUCT_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"engineer|engineering|developer|architect|scientist|research|researcher|"
+    r"machine\s+learning|deep\s+learning|computer\s+vision|nlp|mlops|llmops|"
+    r"data\s+analyst|analytics\s+engineer|business\s+intelligence|bi\s+analyst|product\s+analyst|"
+    r"research\s+analyst|security\s+analyst|quant(?:itative)?|statistician|"
+    r"product\s+manager|product\s+management|product\s+lead|head\s+of\s+product|vp\s+(?:of\s+)?product|"
+    r"technical\s+program|tpm|devops|sre|site\s+reliability|cybersecurity|infosec|"
+    r"security\s+engineer|infrastructure|platform|systems|backend|front[- ]?end|full[- ]?stack|"
+    r"software|firmware|embedded|hardware|silicon|kernel|compiler|robotics|autonomy|cto|ciso"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_NON_TECHNICAL_DEPT_RE = re.compile(
+    r"\b(?:"
+    r"sales|finance|accounting|legal|human\s+resources|hr\b|people|talent|recruiting|"
+    r"administrative|facilities|real\s+estate|workplace|communications|public\s+relations|"
+    r"marketing|customer\s+success|customer\s+support"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_TECHNICAL_OR_PRODUCT_DEPT_RE = re.compile(
+    r"\b(?:"
+    r"engineering|r&d|research|data|machine\s+learning|artificial\s+intelligence|"
+    r"product|technology|information\s+technology|it\b|security|infosec|infrastructure|"
+    r"platform|architecture|science|robotics|hardware|software"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_AI_TITLE_KEYWORD_RE = re.compile(
+    r"\b(?:machine\s+learning|ml|artificial\s+intelligence|ai|deep\s+learning|llm|llms|genai|generative\s+ai|computer\s+vision|nlp)\b",
+    re.IGNORECASE,
+)
+
+
+def is_technical_or_product_role(job: Mapping[str, Any]) -> bool:
+    """Return True iff the job is an engineering, data, research, security, IT, or product role."""
+    title = str(job.get("title") or "").strip()
+    dept_team = f"{job.get('department') or ''} {job.get('team') or ''}".strip()
+    if _NON_TECHNICAL_ROLE_TITLE_RE.search(title):
+        return False
+    if _TECHNICAL_OR_PRODUCT_TITLE_RE.search(title):
+        return True
+    if dept_team and _NON_TECHNICAL_DEPT_RE.search(dept_team):
+        return False
+    if dept_team and _TECHNICAL_OR_PRODUCT_DEPT_RE.search(dept_team):
+        return True
+    return False
 
 
 def synthesize_company_signal(
@@ -64,6 +133,8 @@ def synthesize_company_signal(
     posted_30d = 0
     latest_dt: datetime | None = None
     new_jobs_count = 0
+    tech_role_ai_mentions = 0
+    tech_role_ai_jobs = 0
 
     for job in jobs:
         if job.get("is_new") is True:
@@ -78,10 +149,19 @@ def synthesize_company_signal(
         wp = str(job.get("workplace_type") or "unspecified")
         wp_counter[wp] += 1
 
+        is_tech_role = is_technical_or_product_role(job)
+        job_ai_hits = 0
         for tech in job.get("tech_stack") or []:
             tech_counter[str(tech)] += 1
             cat = TECH_CATEGORIES.get(str(tech), "other")
             cat_counter[cat] += 1
+            if cat == "ai_ml" and is_tech_role:
+                job_ai_hits += 1
+        if is_tech_role and job_ai_hits == 0 and _AI_TITLE_KEYWORD_RE.search(str(job.get("title") or "")):
+            job_ai_hits = 1
+        if job_ai_hits > 0:
+            tech_role_ai_mentions += job_ai_hits
+            tech_role_ai_jobs += 1
 
         comp = job.get("compensation")
         if isinstance(comp, dict) and comp:
@@ -160,9 +240,10 @@ def synthesize_company_signal(
     if top_tech_stack:
         top3 = ", ".join(f"{t['technology']} ({t['mentions']})" for t in top_tech_stack[:4])
         strategic_signals.append(f"Top detected tech stack: {top3}")
-    ai_mentions = int(cat_counter.get("ai_ml", 0))
-    if ai_mentions > 0:
-        strategic_signals.append(f"Active AI/ML engineering demand ({ai_mentions} skill mentions across {total_extracted} jobs)")
+    if tech_role_ai_mentions > 0:
+        strategic_signals.append(
+            f"Active AI/ML engineering demand ({tech_role_ai_mentions} skill mentions across {tech_role_ai_jobs}/{total_extracted} jobs)"
+        )
     if remote_hybrid_count > 0:
         strategic_signals.append(
             f"Flexible workplace footprint: {workplace_mix['remote_or_hybrid_pct']}% remote/hybrid"

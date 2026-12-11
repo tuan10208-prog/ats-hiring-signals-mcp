@@ -12,7 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.adapters import extract_company_jobs  # noqa: E402
+from src.adapters import extract_company_jobs, extract_usd_salary_range  # noqa: E402
 from src.http_client import ATSHttpClient, PerHostRateLimiter  # noqa: E402
 
 
@@ -494,6 +494,178 @@ class AdaptersTests(unittest.TestCase):
         res_bad = extract_company_jobs(client, "https://bad.myworkdayjobs.com/Site")
         self.assertEqual(res_bad.status, "error")
         self.assertEqual(calls, [])
+
+    def test_greenhouse_and_lever_sort_by_recency_descending_before_max_jobs_slice(self) -> None:
+        gh_routes = {
+            "https://boards-api.greenhouse.io/v1/boards/stripe/jobs?content=true": (
+                200,
+                {
+                    "jobs": [
+                        {
+                            "id": 10,
+                            "title": "Account Executive (Oldest A-Z First)",
+                            "company_name": "Stripe",
+                            "location": {"name": "Dublin"},
+                            "departments": [{"name": "Sales"}],
+                            "first_published": "2026-08-01T10:00:00Z",
+                            "updated_at": "2026-09-01T10:00:00Z",
+                            "content": "<p>Enterprise sales.</p>",
+                        },
+                        {
+                            "id": 25,
+                            "title": "Zookeeper Staff Rust Engineer (Newest Z-Last)",
+                            "company_name": "Stripe",
+                            "location": {"name": "Seattle, WA"},
+                            "departments": [{"name": "Engineering"}],
+                            "first_published": "2026-12-10T10:00:00Z",
+                            "updated_at": "2026-12-11T08:00:00Z",
+                            "content": "<p>Build Rust payment engines. Base salary range is $210,000 - $260,000 USD.</p>",
+                        },
+                        {
+                            "id": 20,
+                            "title": "Principal Distributed Systems Engineer (Second Newest)",
+                            "company_name": "Stripe",
+                            "location": {"name": "San Francisco, CA"},
+                            "departments": [{"name": "Engineering"}],
+                            "first_published": "2026-12-05T10:00:00Z",
+                            "updated_at": "2026-12-09T12:00:00Z",
+                            "content": "<p>Go and Kafka infrastructure.</p>",
+                        },
+                    ]
+                },
+            )
+        }
+        res_gh = extract_company_jobs(_make_mock_client(gh_routes), "https://boards.greenhouse.io/stripe", max_jobs_per_company=2)
+        self.assertEqual([j["id"] for j in res_gh.jobs], ["25", "20"])
+        self.assertEqual(res_gh.jobs[0]["compensation"]["min_salary"], 210000)
+        self.assertEqual(res_gh.jobs[0]["compensation"]["max_salary"], 260000)
+
+        lever_routes = {
+            "https://api.lever.co/v0/postings/palantir?mode=json": (
+                200,
+                [
+                    {
+                        "id": "aaa-old",
+                        "text": "Administrative Business Partner",
+                        "createdAt": 1760000000000,
+                        "categories": {"team": "Operations", "location": "Palo Alto, CA"},
+                        "descriptionPlain": "Calendar management.",
+                    },
+                    {
+                        "id": "zzz-new",
+                        "text": "Forward Deployed Software Engineer",
+                        "createdAt": 1765400000000,
+                        "categories": {"team": "Engineering", "location": "New York, NY"},
+                        "descriptionPlain": (
+                            "Build TypeScript and Python data pipelines. The salary range for this position "
+                            "is estimated to be $135,000 - $200,000/year. Total compensation may also include Restricted Stock units."
+                        ),
+                    },
+                ],
+            )
+        }
+        res_lev = extract_company_jobs(_make_mock_client(lever_routes), "https://jobs.lever.co/palantir", max_jobs_per_company=1)
+        self.assertEqual([j["id"] for j in res_lev.jobs], ["zzz-new"])
+        self.assertEqual(res_lev.jobs[0]["compensation"]["min_salary"], 135000)
+        self.assertEqual(res_lev.jobs[0]["compensation"]["max_salary"], 200000)
+        self.assertTrue(res_lev.jobs[0]["compensation"].get("has_equity"))
+
+    def test_unstructured_usd_salary_extraction_and_false_positive_rejection(self) -> None:
+        self.assertEqual(
+            extract_usd_salary_range("Estimated base pay: $150,000 - $220,000 per year."),
+            {"currency": "USD", "min_salary": 150000, "max_salary": 220000, "interval": "year", "summary": "$150,000 - $220,000 USD"},
+        )
+        self.assertEqual(
+            extract_usd_salary_range("Compensation band: $180K–$240K plus equity RSU grant."),
+            {
+                "currency": "USD",
+                "min_salary": 180000,
+                "max_salary": 240000,
+                "interval": "year",
+                "summary": "$180,000 - $240,000 USD",
+                "has_equity": True,
+            },
+        )
+        self.assertEqual(
+            extract_usd_salary_range("Annual salary\n$160k - $210k USD"),
+            {"currency": "USD", "min_salary": 160000, "max_salary": 210000, "interval": "year", "summary": "$160,000 - $210,000 USD"},
+        )
+        self.assertEqual(
+            extract_usd_salary_range("Annual Salary:\n$190,000—$235,000 USD"),
+            {"currency": "USD", "min_salary": 190000, "max_salary": 235000, "interval": "year", "summary": "$190,000 - $235,000 USD"},
+        )
+
+        # Reject funding, revenue, market opportunity, deal ACV/quota, hourly/monthly stipends, and non-USD currencies
+        for non_salary in (
+            "Backed by $50M - $100M in Series C funding and a $1B - $5B valuation.",
+            "Attacking a $100B market opportunity with $50M - $200M ARR.",
+            "Close enterprise deals with $100K - $500K ACV and carry a $800K - $1.2M quota.",
+            "Compensation in Canada is CAD $150,000 - $200,000 per year.",
+            "Home office stipend of $100 - $250 per month.",
+        ):
+            self.assertEqual(extract_usd_salary_range(non_salary), {}, msg=non_salary)
+
+    def test_workday_department_fallbacks_from_fields_description_and_facets(self) -> None:
+        sf_list = "https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/jobs"
+        routes = {
+            sf_list: (
+                200,
+                {
+                    "total": 3,
+                    "facets": [
+                        {
+                            "facetParameter": "jobFamilyGroup",
+                            "values": [
+                                {"descriptor": "Software Engineering", "count": 153},
+                                {"descriptor": "Customer Success", "count": 87},
+                            ],
+                        }
+                    ],
+                    "jobPostings": [
+                        {"title": "Onboarding Specialist", "externalPath": "/job/Dublin/Onboarding_JR1", "locationsText": "Dublin"},
+                        {"title": "Principal Backend Engineer", "externalPath": "/job/SF/Backend_JR2", "locationsText": "SF"},
+                        {"title": "Security Architect", "externalPath": "/job/SF/Sec_JR3", "locationsText": "SF"},
+                    ],
+                },
+            ),
+            "https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/job/Dublin/Onboarding_JR1": (
+                200,
+                {
+                    "jobPostingInfo": {
+                        "title": "Onboarding Specialist",
+                        "jobReqId": "JR1",
+                        "jobDescription": "<p><span>Job Category</span></p>Customer Success<p>Welcome!</p>",
+                    }
+                },
+            ),
+            "https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/job/SF/Backend_JR2": (
+                200,
+                {
+                    "jobPostingInfo": {
+                        "title": "Principal Backend Engineer",
+                        "jobReqId": "JR2",
+                        "jobDescription": "<p>Build Java and Kubernetes services.</p>",
+                    }
+                },
+            ),
+            "https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/job/SF/Sec_JR3": (
+                200,
+                {
+                    "jobPostingInfo": {
+                        "title": "Security Architect",
+                        "jobReqId": "JR3",
+                        "supervisoryOrganization": [{"descriptor": "Trust & Security"}],
+                        "jobDescription": "<p>Cloud security.</p>",
+                    }
+                },
+            ),
+        }
+        client = _make_mock_client(routes)
+        client._sleeper = lambda _dt: None  # type: ignore[attr-defined]
+        client._has_custom_sleeper = True  # type: ignore[attr-defined]
+        res = extract_company_jobs(client, "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site", max_jobs_per_company=3)
+        self.assertEqual([j["department"] for j in res.jobs], ["Customer Success", "Software Engineering", "Trust & Security"])
+        self.assertEqual(res.board_department_counts, {"Software Engineering": 153, "Customer Success": 87})
 
 
 if __name__ == "__main__":

@@ -198,6 +198,125 @@ def _to_iso_utc(raw_val: Any) -> str:
     return dt.isoformat().replace("+00:00", "Z") if dt is not None else ""
 
 
+def _job_recency_sort_key(
+    updated_raw: Any,
+    published_raw: Any,
+    raw_id: str,
+    title: str,
+) -> tuple[int, float, float, int, str, str]:
+    """Deterministic descending-recency sort key (most recent first, deterministic ID/title tie-breaker)."""
+    up_dt = _parse_iso_or_epoch_ts(updated_raw)
+    pub_dt = _parse_iso_or_epoch_ts(published_raw)
+    primary_dt = up_dt or pub_dt
+    secondary_dt = pub_dt or up_dt
+    missing_ts = 0 if primary_dt is not None else 1
+    neg_primary = -primary_dt.timestamp() if primary_dt is not None else 0.0
+    neg_secondary = -secondary_dt.timestamp() if secondary_dt is not None else 0.0
+    neg_numeric_id = -int(raw_id) if raw_id.isdigit() else 0
+    return (missing_ts, neg_primary, neg_secondary, neg_numeric_id, raw_id, title.strip().lower())
+
+
+_NON_USD_CURRENCY_PREFIX_RE = re.compile(
+    r"(?:(?i:\b(?:CAD|AUD|NZD|SGD|HKD|MXN|BRL|ARS|CLP|COP|TWD)\s*)|(?:\b(?:CA|AU|NZ|SG|HK|NT|R|C|A|S)))\Z"
+)
+_USD_SALARY_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?:\$\s*|(?i:USD)\s*\$?\s*)"
+    r"(?P<lo>\d{2,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{2,3}(?:\.\d+)?\s*[kK]|\d{5,7}(?:\.\d{1,2})?)"
+    r"(?![0-9,.\w]|[MmBbTt])"
+    r"(?:[ \t]*(?:USD|usd))?"
+    r"(?:[ \t]*\n?[ \t]*(?:[-–—~]|(?i:\bto\b)|(?i:\band\b))[ \t]*\n?[ \t]*)"
+    r"(?:\$\s*|(?i:USD)\s*\$?\s*)?"
+    r"(?P<hi>\d{2,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{2,3}(?:\.\d+)?\s*[kK]|\d{5,7}(?:\.\d{1,2})?)"
+    r"(?![0-9,.\w]|[MmBbTt])"
+    r"(?:[ \t]*(?P<trailing_usd>(?i:USD)))?"
+)
+_SALARY_INVALID_UNIT_AFTER_RE = re.compile(
+    r"^\s*(?:million|billion|trillion|m\b|b\b|/\s*(?:hr|hour|mo|month|wk|week|day)|per\s+(?:hour|month|week|day))\b",
+    re.IGNORECASE,
+)
+_SALARY_POSITIVE_CTX_RE = re.compile(
+    r"\b(?:salary|base\s+pay|pay\s+range|pay\s+band|compensation|annual|per\s+year|/\s*year|/\s*yr|remuneration|wage|usd)\b",
+    re.IGNORECASE,
+)
+_SALARY_NEGATIVE_CTX_RE = re.compile(
+    r"\b(?:acv|arr|mrr|quota|deal\s+sizes?|contract\s+value|pipeline|revenue|funding|raised|valuation|"
+    r"market\s+opportunity|stipend|reimbursement|allowance|tuition|relocation|sign[- ]?on)\b",
+    re.IGNORECASE,
+)
+_EQUITY_NEAR_COMP_RE = re.compile(
+    r"(?<!no\s)(?<!without\s)\b(?:equity|restricted\s+stock|rsus?|stock\s+options)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_usd_amount(raw_token: str) -> int | None:
+    s = raw_token.strip().replace(",", "")
+    if not s:
+        return None
+    mult = 1.0
+    if s[-1] in ("k", "K"):
+        mult = 1000.0
+        s = s[:-1].strip()
+    try:
+        val = int(round(float(s) * mult))
+    except ValueError:
+        return None
+    return val
+
+
+def extract_usd_salary_range(text: str) -> dict[str, Any]:
+    """Extract a validated annual USD salary range from unstructured job text (rejecting $50M/$1B/non-USD/ACV)."""
+    if not text or ("$" not in text and "usd" not in text.lower()):
+        return {}
+
+    best: tuple[int, int, int, bool] | None = None  # (priority, lo, hi, has_equity)
+    for m in _USD_SALARY_RANGE_RE.finditer(text):
+        before = text[max(0, m.start() - 90) : m.start()]
+        if _NON_USD_CURRENCY_PREFIX_RE.search(before):
+            continue
+        after = text[m.end() : min(len(text), m.end() + 70)]
+        if _SALARY_INVALID_UNIT_AFTER_RE.search(after):
+            continue
+
+        lo = _parse_usd_amount(m.group("lo"))
+        hi = _parse_usd_amount(m.group("hi"))
+        if lo is None or hi is None:
+            continue
+        if lo < 30_000 or hi < lo or hi > 1_500_000 or hi > lo * 4:
+            continue
+
+        near_ctx = f"{before[-55:]} {m.group(0)} {after[:45]}"
+        wide_ctx = f"{before} {after}"
+        has_pos = bool(_SALARY_POSITIVE_CTX_RE.search(wide_ctx) or m.group("trailing_usd"))
+        has_neg = bool(_SALARY_NEGATIVE_CTX_RE.search(near_ctx))
+        if has_neg and not _SALARY_POSITIVE_CTX_RE.search(near_ctx):
+            continue
+
+        eq_window = text[max(0, m.start() - 100) : min(len(text), m.end() + 240)]
+        has_equity = bool(_EQUITY_NEAR_COMP_RE.search(eq_window))
+        priority = 2 if has_pos else 1
+        cand = (priority, lo, hi, has_equity)
+        if best is None or cand[0] > best[0]:
+            best = cand
+            if priority == 2:
+                break
+
+    if best is None:
+        return {}
+    _, min_sal, max_sal, has_eq = best
+    out: dict[str, Any] = {
+        "currency": "USD",
+        "min_salary": min_sal,
+        "max_salary": max_sal,
+        "interval": "year",
+        "summary": f"${min_sal:,} - ${max_sal:,} USD",
+    }
+    if has_eq:
+        out["has_equity"] = True
+    return out
+
+
 def infer_seniority(title: str, explicit: str = "") -> str:
     """Classify seniority deterministically from job title and explicit ATS level."""
     combined = f"{explicit} {title}".lower()
@@ -326,14 +445,30 @@ def _build_job_record(
     display_id: str | None = None,
 ) -> dict[str, Any]:
     job_uid = f"{ats_provider}:{board_slug}:{raw_id}"
-    tech_stack = extract_tech_stack(f"{title}\n{department}\n{description_text}")
+    resolved_company = company or board_slug
+    tech_stack = extract_tech_stack(
+        f"{title}\n{department}\n{description_text}",
+        exclude_company=resolved_company,
+        exclude_slug=board_slug,
+    )
+    resolved_comp: dict[str, Any] = dict(compensation) if isinstance(compensation, dict) and compensation else {}
+    if not resolved_comp and description_text:
+        resolved_comp = extract_usd_salary_range(description_text)
+    elif resolved_comp and "min_salary" not in resolved_comp and "max_salary" not in resolved_comp:
+        parsed_from_summary = extract_usd_salary_range(str(resolved_comp.get("summary") or "")) or extract_usd_salary_range(description_text)
+        if parsed_from_summary:
+            orig_summary = str(resolved_comp.get("summary") or "").strip()
+            resolved_comp = {**parsed_from_summary, **resolved_comp}
+            if orig_summary:
+                resolved_comp["summary"] = orig_summary
+
     rec: dict[str, Any] = {
         "record_type": "job",
         "job_uid": job_uid,
         "id": str(display_id or raw_id),
         "ats_provider": ats_provider,
         "board_slug": board_slug,
-        "company": company or board_slug,
+        "company": resolved_company,
         "title": title.strip(),
         "department": department.strip(),
         "team": team.strip(),
@@ -344,7 +479,7 @@ def _build_job_record(
         "published_at": published_at,
         "updated_at": updated_at or published_at,
         "tech_stack": tech_stack,
-        "compensation": compensation or {},
+        "compensation": resolved_comp,
         "source_url": source_url.strip(),
         "apply_url": apply_url.strip() or source_url.strip(),
         "description_text": description_text,
@@ -379,7 +514,20 @@ def _extract_greenhouse(
 
     def _process(payload: Any) -> dict[str, Any]:
         raw_jobs = payload.get("jobs", []) if isinstance(payload, dict) else []
-        total_open = len(raw_jobs)
+        valid_jobs = [
+            item for item in raw_jobs if isinstance(item, dict) and str(item.get("id") or "")
+        ]
+        del raw_jobs
+        # Sort descending by updated_at / first_published before slicing maxJobsPerCompany to eliminate A-Z bias.
+        valid_jobs.sort(
+            key=lambda it: _job_recency_sort_key(
+                it.get("updated_at"),
+                it.get("first_published"),
+                str(it.get("id") or ""),
+                str(it.get("title") or ""),
+            )
+        )
+        total_open = len(valid_jobs)
         board_name = ""
         dept_counts: dict[str, int] = {}
         wp_counts: dict[str, int] = {}
@@ -387,12 +535,8 @@ def _extract_greenhouse(
         matched: list[dict[str, Any]] = []
         matched_total = 0
 
-        for item in raw_jobs:
-            if not isinstance(item, dict):
-                continue
+        for item in valid_jobs:
             raw_id = str(item.get("id") or "")
-            if not raw_id:
-                continue
             job_uid = f"greenhouse:{slug}:{raw_id}"
             all_ids.append(job_uid)
 
@@ -444,7 +588,7 @@ def _extract_greenhouse(
                     )
                 )
 
-        del raw_jobs
+        del valid_jobs
         return {
             "total_open": total_open,
             "board_name": board_name or slug,
@@ -502,19 +646,28 @@ def _extract_lever(
 
     def _process(payload: Any) -> dict[str, Any]:
         raw_jobs = payload if isinstance(payload, list) else []
-        total_open = len(raw_jobs)
+        valid_jobs = [
+            item for item in raw_jobs if isinstance(item, dict) and str(item.get("id") or "")
+        ]
+        del raw_jobs
+        # Sort descending by updatedAt / createdAt before slicing maxJobsPerCompany to eliminate A-Z bias.
+        valid_jobs.sort(
+            key=lambda it: _job_recency_sort_key(
+                it.get("updatedAt") or it.get("createdAt"),
+                it.get("createdAt"),
+                str(it.get("id") or ""),
+                str(it.get("text") or ""),
+            )
+        )
+        total_open = len(valid_jobs)
         dept_counts: dict[str, int] = {}
         wp_counts: dict[str, int] = {}
         all_ids: list[str] = []
         matched: list[dict[str, Any]] = []
         matched_total = 0
 
-        for item in raw_jobs:
-            if not isinstance(item, dict):
-                continue
+        for item in valid_jobs:
             raw_id = str(item.get("id") or "")
-            if not raw_id:
-                continue
             job_uid = f"{provider}:{slug}:{raw_id}"
             all_ids.append(job_uid)
 
@@ -605,7 +758,7 @@ def _extract_lever(
                     )
                 )
 
-        del raw_jobs
+        del valid_jobs
         return {
             "total_open": total_open,
             "dept_counts": dept_counts,
@@ -684,6 +837,20 @@ def _process_ashby_payload(
     seen_job_ids: set[str],
 ) -> dict[str, Any]:
     raw_jobs = payload.get("jobs", []) if isinstance(payload, dict) else []
+    valid_jobs = [
+        item
+        for item in raw_jobs
+        if isinstance(item, dict) and item.get("isListed") is not False and str(item.get("id") or "")
+    ]
+    del raw_jobs
+    valid_jobs.sort(
+        key=lambda it: _job_recency_sort_key(
+            it.get("updatedAt") or it.get("publishedAt"),
+            it.get("publishedAt"),
+            str(it.get("id") or ""),
+            str(it.get("title") or ""),
+        )
+    )
     dept_counts: dict[str, int] = {}
     wp_counts: dict[str, int] = {}
     all_ids: list[str] = []
@@ -693,14 +860,8 @@ def _process_ashby_payload(
     sample_urls: list[str] = []
     latest_ts: datetime | None = None
 
-    for item in raw_jobs:
-        if not isinstance(item, dict):
-            continue
-        if item.get("isListed") is False:
-            continue
+    for item in valid_jobs:
         raw_id = str(item.get("id") or "")
-        if not raw_id:
-            continue
         total_open += 1
         job_uid = f"ashby:{slug}:{raw_id}"
         all_ids.append(job_uid)
@@ -769,7 +930,7 @@ def _process_ashby_payload(
                 )
             )
 
-    del raw_jobs
+    del valid_jobs
     return {
         "total_open": total_open,
         "dept_counts": dept_counts,
@@ -1078,19 +1239,29 @@ def _extract_workable(
             return {"total_open": 0, "board_name": slug, "dept_counts": {}, "wp_counts": {}, "all_ids": [], "matched": [], "matched_total": 0}
         board_name = str(payload.get("name") or slug).strip()
         raw_jobs = payload.get("jobs") or []
-        total_open = len(raw_jobs)
+        valid_jobs = [
+            item
+            for item in raw_jobs
+            if isinstance(item, dict) and str(item.get("shortcode") or item.get("code") or item.get("url") or "")
+        ]
+        del raw_jobs
+        valid_jobs.sort(
+            key=lambda it: _job_recency_sort_key(
+                it.get("created_at") or it.get("published_on"),
+                it.get("published_on") or it.get("created_at"),
+                str(it.get("shortcode") or it.get("code") or it.get("url") or ""),
+                str(it.get("title") or ""),
+            )
+        )
+        total_open = len(valid_jobs)
         dept_counts: dict[str, int] = {}
         wp_counts: dict[str, int] = {}
         all_ids: list[str] = []
         matched: list[dict[str, Any]] = []
         matched_total = 0
 
-        for item in raw_jobs:
-            if not isinstance(item, dict):
-                continue
+        for item in valid_jobs:
             raw_id = str(item.get("shortcode") or item.get("code") or item.get("url") or "")
-            if not raw_id:
-                continue
             job_uid = f"workable:{slug}:{raw_id}"
             all_ids.append(job_uid)
 
@@ -1145,7 +1316,7 @@ def _extract_workable(
                     )
                 )
 
-        del raw_jobs
+        del valid_jobs
         return {
             "total_open": total_open,
             "board_name": board_name,
@@ -1231,11 +1402,181 @@ def _extract_workday_descriptor(raw_val: Any) -> str:
     if isinstance(raw_val, str):
         return raw_val.strip()
     if isinstance(raw_val, dict):
-        for key in ("descriptor", "label", "name", "title"):
+        for key in ("descriptor", "label", "name", "title", "value"):
             val = raw_val.get(key)
             if isinstance(val, str) and val.strip():
                 return val.strip()
+    if isinstance(raw_val, (list, tuple)):
+        for item in raw_val:
+            desc = _extract_workday_descriptor(item)
+            if desc:
+                return desc
     return ""
+
+
+_WORKDAY_DESC_DEPT_HINT_RE = re.compile(
+    r"(?im)^[ \t]*(?:job\s+category|job\s+family(?:\s+group)?|department|supervisory\s+organization|business\s+unit|function)"
+    r"[ \t]*(?::[ \t]*|\n[ \t]*)([A-Za-z][A-Za-z0-9 &/,_-]{1,55})[ \t]*$"
+)
+
+
+def _extract_workday_desc_department_hint(clean_desc: str) -> str:
+    """Extract structured department/category labels embedded in Workday jobDescription HTML (e.g. Salesforce)."""
+    if not clean_desc:
+        return ""
+    for m in _WORKDAY_DESC_DEPT_HINT_RE.finditer(clean_desc[:2500]):
+        candidate = m.group(1).strip().strip(":-–—")
+        if candidate and len(candidate.split()) <= 6 and not candidate.endswith("."):
+            return candidate
+    return ""
+
+
+_WORKDAY_FACET_TITLE_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (
+        re.compile(r"\b(?:intern|internship|co-op|new\s+college\s+grad|university\s+grad|working\s+student)\b", re.I),
+        ("univ", "student", "early career", "campus"),
+    ),
+    (
+        re.compile(r"\b(?:program\s+manager|project\s+manager|tpm)\b", re.I),
+        ("program manage", "project manage"),
+    ),
+    (
+        re.compile(r"\b(?:product\s+manager|product\s+management)\b", re.I),
+        ("product",),
+    ),
+    (
+        re.compile(
+            r"\b(?:engineer|engineering|developer|architect|scientist|researcher|research|software|verification|networking|embedded|systems|infrastructure|platform|machine\s+learning|deep\s+learning|cuda|pytorch|silicon|firmware|hardware|gpu|asic|vlsi|kernel|compiler|devops|sre|robotics)\b",
+            re.I,
+        ),
+        ("software engineering", "engineering", "research", "r&d", "technology"),
+    ),
+    (
+        re.compile(r"\b(?:customer\s+success|onboarding|technical\s+support|support\s+engineer)\b", re.I),
+        ("customer success", "customer support", "support", "services"),
+    ),
+    (
+        re.compile(r"\b(?:account\s+executive|sales|business\s+development|sdr|bdr|account\s+manager)\b", re.I),
+        ("sales",),
+    ),
+    (
+        re.compile(r"\b(?:marketing|communications|brand|public\s+relations|demand\s+gen)\b", re.I),
+        ("marketing", "communications"),
+    ),
+    (
+        re.compile(r"\b(?:accountant|accounting|finance|financial|tax|treasury|payroll|audit|controller)\b", re.I),
+        ("finance", "accounting"),
+    ),
+    (
+        re.compile(r"\b(?:counsel|legal|attorney|paralegal|compliance|patent)\b", re.I),
+        ("legal",),
+    ),
+    (
+        re.compile(r"\b(?:recruiter|recruiting|talent|human\s+resources|people\s+partner|hrbp)\b", re.I),
+        ("human resources", "people", "talent"),
+    ),
+    (
+        re.compile(r"\b(?:operations|supply\s+chain|logistics|procurement|planner)\b", re.I),
+        ("operations",),
+    ),
+)
+
+
+def _match_workday_facet_department(title: str, facet_departments: list[str]) -> str:
+    """Map a Workday posting title onto one of the tenant's observed CXS jobFamilyGroup facet descriptors."""
+    if not title or not facet_departments:
+        return ""
+    title_l = title.lower()
+    for desc in sorted(facet_departments, key=len, reverse=True):
+        dl = desc.lower()
+        if len(dl) >= 4 and re.search(rf"\b{re.escape(dl)}\b", title_l):
+            return desc
+    for title_re, needles in _WORKDAY_FACET_TITLE_RULES:
+        if title_re.search(title):
+            for needle in needles:
+                for desc in facet_departments:
+                    if needle in desc.lower():
+                        return desc
+    return ""
+
+
+def _parse_workday_dept_facets(page_data: dict[str, Any]) -> tuple[dict[str, int], list[str]]:
+    """Extract board-level department counts and descriptors from Workday CXS POST /jobs facets."""
+    facets = page_data.get("facets")
+    if not isinstance(facets, list):
+        return {}, []
+    preferred_params = ("jobFamilyGroup", "department", "jobCategory", "category", "jobFamily")
+    by_param: dict[str, list[dict[str, Any]]] = {}
+    for f in facets:
+        if isinstance(f, dict):
+            param = str(f.get("facetParameter") or "").strip()
+            vals = f.get("values")
+            if param in preferred_params and isinstance(vals, list) and vals:
+                by_param[param] = vals
+    for param in preferred_params:
+        vals = by_param.get(param)
+        if not vals:
+            continue
+        counts: dict[str, int] = {}
+        descriptors: list[str] = []
+        for entry in vals:
+            if not isinstance(entry, dict):
+                continue
+            desc = str(entry.get("descriptor") or entry.get("label") or "").strip()
+            if not desc:
+                continue
+            descriptors.append(desc)
+            cnt = entry.get("count")
+            if isinstance(cnt, (int, float)) and not isinstance(cnt, bool) and int(cnt) > 0:
+                counts[desc] = counts.get(desc, 0) + int(cnt)
+        if descriptors:
+            return counts, descriptors
+    return {}, []
+
+
+def _resolve_workday_department_and_team(
+    info: dict[str, Any],
+    detail: dict[str, Any],
+    *,
+    clean_desc: str,
+    title: str,
+    facet_departments: list[str],
+) -> tuple[str, str]:
+    """Resolve Workday department and team across structured detail fields, description hints, and CXS facets."""
+    dept = ""
+    for src in (info, detail):
+        for key in (
+            "jobFamilyGroup",
+            "department",
+            "category",
+            "jobCategory",
+            "categories",
+            "jobFamily",
+            "supervisoryOrganization",
+            "function",
+            "businessUnit",
+            "division",
+        ):
+            dept = _extract_workday_descriptor(src.get(key))
+            if dept:
+                break
+        if dept:
+            break
+
+    team = _extract_workday_descriptor(
+        info.get("jobFamily")
+        or info.get("team")
+        or info.get("supervisoryOrganization")
+        or detail.get("jobFamily")
+        or detail.get("supervisoryOrganization")
+    )
+    if not dept:
+        dept = _extract_workday_desc_department_hint(clean_desc)
+    if not dept and facet_departments:
+        dept = _match_workday_facet_department(title, facet_departments)
+    if team == dept:
+        team = ""
+    return dept, team
 
 
 def _sleep_workday_delay(
@@ -1292,6 +1633,8 @@ def _extract_workday(
     total_open = 0
     board_name = tenant
     dept_counts: dict[str, int] = {}
+    facet_dept_counts: dict[str, int] = {}
+    facet_departments: list[str] = []
     wp_counts: dict[str, int] = {}
     all_ids: list[str] = []
     meta_hits: list[dict[str, Any]] = []
@@ -1334,7 +1677,9 @@ def _extract_workday(
                 break
             page_data = resp.data
 
-        # Workday CXS typically populates `total` only on offset=0 and returns 0 on subsequent pages.
+        # Workday CXS typically populates `total` and `facets` only on offset=0 and returns 0 on subsequent pages.
+        if offset == 0 and not facet_departments:
+            facet_dept_counts, facet_departments = _parse_workday_dept_facets(page_data)
         raw_total = int(page_data.get("total") or 0)
         if offset == 0 and raw_total > 0:
             total_open = raw_total
@@ -1470,12 +1815,17 @@ def _extract_workday(
         posted_on_raw = str(info.get("postedOn") or summary["posted_on"]).strip()
         _, published_at = _parse_workday_posted_on(posted_on_raw, info.get("startDate"))
 
-        dept = _extract_workday_descriptor(
-            info.get("jobFamilyGroup") or info.get("department") or info.get("jobCategory")
+        raw_desc = str(info.get("jobDescription") or "")
+        unescape_needed = bool(raw_desc and "<" not in raw_desc and "&lt;" in raw_desc)
+        clean_desc = html_to_clean_text(raw_desc, unescape_first=unescape_needed) if raw_desc else ""
+
+        dept, team = _resolve_workday_department_and_team(
+            info,
+            detail,
+            clean_desc=clean_desc,
+            title=title,
+            facet_departments=facet_departments,
         )
-        team = _extract_workday_descriptor(info.get("jobFamily") or info.get("team"))
-        if team == dept:
-            team = ""
         if dept:
             dept_counts[dept] = dept_counts.get(dept, 0) + 1
 
@@ -1483,9 +1833,6 @@ def _extract_workday(
             del detail
             continue
 
-        raw_desc = str(info.get("jobDescription") or "")
-        unescape_needed = bool(raw_desc and "<" not in raw_desc and "&lt;" in raw_desc)
-        clean_desc = html_to_clean_text(raw_desc, unescape_first=unescape_needed) if raw_desc else ""
         if not matches_keywords((title, dept, team, loc, clean_desc, job_req_id), kw_filters):
             del detail
             continue
@@ -1546,7 +1893,7 @@ def _extract_workday(
         matched_jobs_total=len(jobs),
         jobs=jobs,
         all_board_job_ids=all_ids,
-        board_department_counts=dept_counts,
+        board_department_counts=facet_dept_counts or dept_counts,
         board_workplace_counts=wp_counts,
         deadline_reached=deadline_reached,
     )

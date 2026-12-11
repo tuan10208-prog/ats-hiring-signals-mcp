@@ -25,9 +25,24 @@ class McpAndManifestTests(unittest.TestCase):
         self.assertEqual(actor_json["defaultRunOptions"]["memoryMbytes"], 512)
         self.assertEqual(actor_json["input"], "./input_schema.json")
         self.assertEqual(actor_json["output"], "./output_schema.json")
-        self.assertIn("watchlist", actor_json["description"].lower())
-        self.assertIn("new jobs", actor_json["description"].lower())
+        self.assertLessEqual(len(actor_json["description"]), 270)
+        self.assertFalse(actor_json["description"].rstrip().endswith(","))
+        self.assertIn("onlynewjobs", actor_json["description"].lower())
         self.assertIn("hiring signals", actor_json["description"].lower())
+        self.assertLessEqual(len(actor_json["seoTitle"]), 60)
+        self.assertGreater(len(actor_json["seoTitle"]), 10)
+        self.assertLessEqual(len(actor_json["seoDescription"]), 155)
+        self.assertFalse(actor_json["seoDescription"].rstrip().endswith(","))
+
+        readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("](LICENSE)", readme_text)
+        self.assertNotIn("](templates/github-workflows/publish-mcp.yml)", readme_text)
+        self.assertIn("https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/LICENSE", readme_text)
+        self.assertIn(
+            "https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/templates/github-workflows/publish-mcp.yml",
+            readme_text,
+        )
+        self.assertIn("(https://apify.com/aurelia-labs/ats-hiring-signals-mcp)", readme_text)
 
         input_schema = json.loads((ROOT / ".actor" / "input_schema.json").read_text(encoding="utf-8"))
         for req_prop in (
