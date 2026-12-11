@@ -1,5 +1,7 @@
 # ATS Hiring Signals & Tech Stack Radar (`aurelia-labs/ats-hiring-signals-mcp`)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-tuan10208-prog-ats-hiring-signals-mcp-f3c3e3aa/badge.svg)](https://www.tensorblock.co/mcp/servers/github-tuan10208-prog-ats-hiring-signals-mcp-f3c3e3aa)
+
 Turn any **company watchlist** (domains, ATS URLs, or slugs) into **newly posted jobs (`onlyNewJobs` KV diff) + structured company hiring signals & tech stack radar** — zero browser overhead.
 Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruiters**, **Workable**, and **Workday CXS (Fortune 500)** (`<= 512MB` RAM, `certifi`-pinned TLS), built for GTM/RevOps pipelines, recruiting workflows, and **MCP clients**.
 
