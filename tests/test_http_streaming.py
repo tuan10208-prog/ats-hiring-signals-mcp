@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import MagicMock, patch
 import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +26,7 @@ from src.http_client import (  # noqa: E402
     MAX_DECOMPRESSED_BYTES,
     PayloadTooLargeError,
     PerHostRateLimiter,
+    RedirectBlockedError,
     USER_AGENT,
     decompress_and_read_stream,
     parse_retry_after,
@@ -189,6 +191,93 @@ class HttpStreamingTests(unittest.TestCase):
         with self.assertRaises(ATSHttpError) as ctx:
             client2.get_json("https://api.ashbyhq.com/posting-api/job-board/linear")
         self.assertEqual(ctx.exception.status, 429)
+
+    def test_post_json_uses_pinned_https_connection_and_blocks_private_or_bad_hosts(self) -> None:
+        import socket
+
+        wd_url = "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs"
+        client = ATSHttpClient(rate_limiter=PerHostRateLimiter(max_rps=1000.0), sleeper=lambda _: None)
+
+        # 1. Invalid hosts blocked before DNS or socket creation
+        for bad_url in (
+            "https://evil.com/wday/cxs/x/y/jobs",
+            "https://bad.myworkdayjobs.com/wday/cxs/bad/site/jobs",
+            "https://nvidia.wdx.myworkdayjobs.com/wday/cxs/nvidia/site/jobs",
+            "https://a.b.wd5.myworkdayjobs.com/wday/cxs/a/site/jobs",
+            "http://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs",
+        ):
+            with self.assertRaises(ATSHttpError, msg=bad_url):
+                client.post_json(bad_url, {"limit": 20, "offset": 0})
+
+        # 2. Private/loopback IPs blocked even when host matches Workday regex
+        for private_ip in ("127.0.0.1", "10.0.0.5", "192.168.1.10", "169.254.169.254"):
+            fake_dns = lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (private_ip, 443))]
+            with patch("src.security.DNS_RESOLVER", fake_dns):
+                with self.assertRaises(ATSHttpError, msg=private_ip) as ctx:
+                    client.post_json(wd_url, {"limit": 20, "offset": 0})
+                self.assertIn("non-public IP", str(ctx.exception))
+
+        # 3. Public IP resolution pins IP into _PinnedHTTPSConnection and sends POST JSON
+        captured: dict[str, object] = {}
+
+        class _FakeConn:
+            def __init__(self, host: str, port: int, *, pinned_targets, timeout: float) -> None:
+                captured["host"] = host
+                captured["port"] = port
+                captured["pinned_targets"] = pinned_targets
+                captured["timeout"] = timeout
+
+            def request(self, method: str, path_query: str, body=None, headers=None) -> None:
+                captured["method"] = method
+                captured["path_query"] = path_query
+                captured["body"] = body
+                captured["headers"] = dict(headers or {})
+
+            def getresponse(self):
+                resp = MagicMock()
+                resp.status = 200
+                resp.getheaders.return_value = [("Content-Type", "application/json")]
+                payload = b'{"total": 1, "jobPostings": [{"title": "GPU Engineer", "externalPath": "/job/GPU_1"}]}'
+                pos = [0]
+
+                def _read(n: int) -> bytes:
+                    out = payload[pos[0] : pos[0] + n]
+                    pos[0] += len(out)
+                    return out
+
+                resp.read = _read
+                return resp
+
+            def close(self) -> None:
+                captured["closed"] = True
+
+        public_dns = lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        with patch("src.security.DNS_RESOLVER", public_dns), patch("src.http_client._PinnedHTTPSConnection", _FakeConn):
+            resp = client.post_json(wd_url, {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""})
+
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.data["total"], 1)
+        self.assertEqual(captured["host"], "nvidia.wd5.myworkdayjobs.com")
+        self.assertEqual(captured["port"], 443)
+        self.assertEqual(captured["pinned_targets"], ((socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443)),))
+        self.assertEqual(captured["method"], "POST")
+        self.assertEqual(captured["path_query"], "/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs")
+        self.assertEqual(json.loads(captured["body"].decode("utf-8"))["limit"], 20)  # type: ignore[union-attr]
+        self.assertEqual(captured["headers"]["Content-Type"], "application/json")  # type: ignore[index]
+        self.assertTrue(captured.get("closed"))
+
+        # 4. Redirects on POST are strictly blocked
+        redir_client = ATSHttpClient(
+            rate_limiter=PerHostRateLimiter(max_rps=1000.0),
+            transport=lambda url, headers, timeout, method="POST", body=None: (
+                302,
+                {"location": "https://evil.example.com/"},
+                lambda n: b"",
+                lambda: None,
+            ),
+        )
+        with self.assertRaises(RedirectBlockedError):
+            redir_client.post_json(wd_url, {"limit": 20})
 
 
 if __name__ == "__main__":

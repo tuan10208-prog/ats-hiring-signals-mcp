@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import http.client
+import inspect
 import json
 import re
 import socket
@@ -322,13 +323,28 @@ class ATSHttpClient:
         self.timeout = timeout
         self.user_agent = user_agent
         self._sleeper = sleeper or time.sleep
+        self._has_custom_sleeper = sleeper is not None
         self._transport = transport
+
+    @staticmethod
+    def _transport_supports_kwarg(fn: Callable[..., Any], kwarg_name: str) -> bool:
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return False
+        for name, param in sig.parameters.items():
+            if name == kwarg_name or param.kind == inspect.Parameter.VAR_KEYWORD:
+                return True
+        return False
 
     def _default_transport(
         self,
         url: str,
         headers: dict[str, str],
         timeout: float,
+        *,
+        method: str = "GET",
+        body: bytes | None = None,
     ) -> tuple[int, dict[str, str], Callable[[int], bytes], Callable[[], None]]:
         ok, reason, pinned = validate_and_resolve_ats_url(url)
         if not ok:
@@ -338,24 +354,45 @@ class ATSHttpClient:
         host = (parsed.hostname or "").strip().lower()
         path_query = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
         conn = _PinnedHTTPSConnection(host, 443, pinned_targets=pinned, timeout=timeout)
-        conn.request("GET", path_query, headers=headers)
-        resp = conn.getresponse()
+        try:
+            conn.request(method, path_query, body=body, headers=headers)
+            resp = conn.getresponse()
+        except Exception:
+            conn.close()
+            raise
         resp_headers = {k.lower(): v for k, v in resp.getheaders()}
         return int(resp.status), resp_headers, resp.read, conn.close
 
-    def get_json(
+    def _call_transport(
         self,
+        method: str,
+        url: str,
+        req_headers: dict[str, str],
+        body_bytes: bytes | None,
+    ) -> tuple[int, dict[str, str], Callable[[int], bytes], Callable[[], None]]:
+        if self._transport is None:
+            return self._default_transport(url, req_headers, self.timeout, method=method, body=body_bytes)
+        kwargs: dict[str, Any] = {}
+        if self._transport_supports_kwarg(self._transport, "method"):
+            kwargs["method"] = method
+        if self._transport_supports_kwarg(self._transport, "body"):
+            kwargs["body"] = body_bytes
+        if kwargs:
+            return self._transport(url, req_headers, self.timeout, **kwargs)  # type: ignore[call-arg]
+        return self._transport(url, req_headers, self.timeout)
+
+    def _request_json(
+        self,
+        method: str,
         url: str,
         *,
+        payload: Any = None,
+        headers: dict[str, str] | None = None,
         force_large_board_gate: bool = False,
         accept_404: bool = False,
         process_fn: Callable[[Any], Any] | None = None,
     ) -> HttpJsonResponse:
-        """Fetch JSON from allowlisted ATS API without following redirects, respecting 429/Retry-After.
-
-        When `process_fn` is provided, it executes inside the `LargePayloadBoardGate` (if entered)
-        and `parsed_json` is deleted before the gate releases, keeping large-board peak RAM strictly bounded.
-        """
+        """Execute a redirect-free, rate-limited JSON HTTP request with streaming decompression and 429 retry."""
         parsed = urllib.parse.urlparse(url)
         host = (parsed.hostname or "").strip().lower()
         req_headers = {
@@ -364,6 +401,16 @@ class ATSHttpClient:
             "Accept-Encoding": "gzip",
             "Connection": "close",
         }
+        body_bytes: bytes | None = None
+        if method == "POST":
+            if isinstance(payload, bytes):
+                body_bytes = payload
+            else:
+                body_bytes = json.dumps({} if payload is None else payload, ensure_ascii=False).encode("utf-8")
+            req_headers["Content-Type"] = "application/json"
+            req_headers["Content-Length"] = str(len(body_bytes))
+        if headers:
+            req_headers.update(headers)
 
         last_err: Exception | None = None
         for attempt in range(MAX_429_RETRIES + 1):
@@ -384,8 +431,9 @@ class ATSHttpClient:
                 if force_large_board_gate:
                     _enter_large_gate()
 
-                transport_fn = self._transport or self._default_transport
-                status, resp_headers, read_chunk, close_fn = transport_fn(url, req_headers, self.timeout)
+                status, resp_headers, read_chunk, close_fn = self._call_transport(
+                    method, url, req_headers, body_bytes
+                )
 
                 # Redirects strictly forbidden by War-Room spec ("tắt follow redirect").
                 if status in (301, 302, 303, 307, 308):
@@ -480,6 +528,48 @@ class ATSHttpClient:
                     gate_stack.__exit__(None, None, None)
 
         raise ATSHttpError(f"Request failed for {url}: {last_err}", status=0)
+
+    def get_json(
+        self,
+        url: str,
+        *,
+        force_large_board_gate: bool = False,
+        accept_404: bool = False,
+        process_fn: Callable[[Any], Any] | None = None,
+    ) -> HttpJsonResponse:
+        """Fetch JSON from allowlisted ATS API without following redirects, respecting 429/Retry-After.
+
+        When `process_fn` is provided, it executes inside the `LargePayloadBoardGate` (if entered)
+        and `parsed_json` is deleted before the gate releases, keeping large-board peak RAM strictly bounded.
+        """
+        return self._request_json(
+            "GET",
+            url,
+            force_large_board_gate=force_large_board_gate,
+            accept_404=accept_404,
+            process_fn=process_fn,
+        )
+
+    def post_json(
+        self,
+        url: str,
+        payload: Any = None,
+        *,
+        headers: dict[str, str] | None = None,
+        force_large_board_gate: bool = False,
+        accept_404: bool = False,
+        process_fn: Callable[[Any], Any] | None = None,
+    ) -> HttpJsonResponse:
+        """POST JSON via SSRF-pinned _PinnedHTTPSConnection without following redirects, respecting 429/Retry-After."""
+        return self._request_json(
+            "POST",
+            url,
+            payload=payload,
+            headers=headers,
+            force_large_board_gate=force_large_board_gate,
+            accept_404=accept_404,
+            process_fn=process_fn,
+        )
 
     def fetch_large_aware(self, url: str, *, accept_404: bool = False) -> HttpJsonResponse:
         """Convenience wrapper that delegates directly to `get_json`."""

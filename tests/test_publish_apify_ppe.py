@@ -137,6 +137,7 @@ class PublishApifyPpeTests(unittest.TestCase):
         for forbidden_prefix in (".venv/", ".git/", "evidence/", "storage/", "__pycache__/"):
             self.assertFalse(any(n.startswith(forbidden_prefix) for n in names), forbidden_prefix)
         self.assertNotIn("WAR_ROOM_SPEC.md", names)
+        self.assertFalse(any(n.startswith("WAR_ROOM_SPEC") for n in names))
         self.assertNotIn("COMMERCIAL_VIABILITY_AUDIT.json", names)
 
     def test_validate_bundle_catches_bad_title_or_manual_start_charge(self) -> None:
@@ -193,6 +194,21 @@ class PublishApifyPpeTests(unittest.TestCase):
         events = info["pricingPerEvent"]["actorChargeEvents"]
         self.assertEqual(set(events.keys()), {"apify-actor-start", "job_extracted", "company_signal_synthesized"})
         self.assertTrue(events["job_extracted"]["isPrimaryEvent"])
+
+    def test_existing_actor_update_never_resends_pricing_infos(self) -> None:
+        client_existing = _FakeApifyClient(
+            existing={"id": "act-live-123", "isPublic": True},
+            build_status="SUCCEEDED",
+            run_status="SUCCEEDED",
+            dataset_items=[{"id": "j1"}],
+        )
+        res = publish_actor(ROOT, client=client_existing, make_public=True)
+        self.assertEqual(res["build_status"], "SUCCEEDED")
+        self.assertEqual(res["run_status"], "SUCCEEDED")
+        self.assertTrue(res["is_public"])
+        self.assertIsNone(client_existing.state["pricing_infos"])
+        self.assertFalse(any("pricing_infos" in u for u in client_existing.state["updates"]))  # type: ignore[attr-defined]
+        self.assertTrue(any("pricingInfos" in w for w in res["warnings"]))
 
 
 if __name__ == "__main__":

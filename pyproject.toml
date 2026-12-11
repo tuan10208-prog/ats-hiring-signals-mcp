@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ats-hiring-signals-mcp"
-version = "1.0.0"
-description = "Pure-HTTP ATS job & hiring signals extractor for Greenhouse, Lever (US/EU), Ashby, SmartRecruiters, and Workable with single-pass tech stack detection, onlyNewJobs KV diffing, and MCP server support."
+version = "1.1.0"
+description = "Pure-HTTP ATS job & hiring signals extractor for Greenhouse, Lever (US/EU), Ashby, SmartRecruiters, Workable, and Workday CXS (Fortune 500) with single-pass tech stack detection, onlyNewJobs KV diffing, and MCP server support."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [{name = "AURELIA Labs"}]
-keywords = ["mcp", "mcp-server", "ats", "greenhouse", "lever", "ashby", "smartrecruiters", "workable", "hiring-signals", "apify"]
+keywords = ["mcp", "mcp-server", "ats", "greenhouse", "lever", "ashby", "smartrecruiters", "workable", "workday", "hiring-signals", "apify"]
 dependencies = [
     "certifi>=2024.0.0",
 ]

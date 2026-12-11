@@ -2,7 +2,7 @@
 """JSON-RPC 2.0 Stdio MCP Server for ATS Hiring Signals & Tech Stack Radar.
 
 Allows Claude Desktop, Cursor, Windsurf, Antigravity, Glama, and n8n MCP clients to discover
-company ATS boards (Greenhouse, Lever US/EU, Ashby, SmartRecruiters, Workable), extract clean
+company ATS boards (Greenhouse, Lever US/EU, Ashby, SmartRecruiters, Workable, Workday CXS), extract clean
 PII-scrubbed job postings, detect tech stacks, and synthesize hiring signals locally over stdio.
 """
 
@@ -29,7 +29,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "extract_ats_hiring_signals",
         "description": (
-            "Discover company ATS boards (Greenhouse, Lever US/EU, Ashby, SmartRecruiters, Workable) via "
+            "Discover company ATS boards (Greenhouse, Lever US/EU, Ashby, SmartRecruiters, Workable, Workday CXS) via "
             "Tier-0/Tier-2 allowlisted APIs, extract normalized PII-scrubbed jobs with tech stack detection, "
             "and synthesize company hiring signals (department velocity, seniority, remote ratio, compensation)."
         ),
@@ -39,7 +39,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "companies": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Company domains, ATS board URLs, or slugs (e.g. ['stripe', 'linear.app', 'https://jobs.lever.co/palantir'])",
+                    "description": "Company domains, ATS board URLs, or slugs/mapped Workday tenants (e.g. ['stripe', 'linear.app', 'https://jobs.lever.co/palantir', 'nvidia'])",
                 },
                 "maxJobsPerCompany": {
                     "type": "integer",
@@ -64,7 +64,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "discover_company_ats",
         "description": (
-            "Verify and identify which ATS provider (Greenhouse, Lever US/EU, Ashby, SmartRecruiters, Workable) "
+            "Verify and identify which ATS provider (Greenhouse, Lever US/EU, Ashby, SmartRecruiters, Workable, Workday CXS) "
             "hosts a company's public job board via SlugOwnershipVerifier without fetching the customer domain."
         ),
         "inputSchema": {

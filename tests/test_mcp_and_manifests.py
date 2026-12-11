@@ -21,6 +21,7 @@ class McpAndManifestTests(unittest.TestCase):
         actor_json = json.loads((ROOT / ".actor" / "actor.json").read_text(encoding="utf-8"))
         self.assertLessEqual(len(actor_json["title"]), 63, "Apify title must be <= 63 chars")
         self.assertEqual(actor_json["name"], "ats-hiring-signals-mcp")
+        self.assertEqual(actor_json["version"], "1.1")
         self.assertEqual(actor_json["defaultRunOptions"]["memoryMbytes"], 512)
         self.assertEqual(actor_json["input"], "./input_schema.json")
         self.assertEqual(actor_json["output"], "./output_schema.json")
@@ -74,6 +75,7 @@ class McpAndManifestTests(unittest.TestCase):
         assert init_resp is not None
         self.assertEqual(server_json["version"], pyproject["project"]["version"])
         self.assertEqual(server_json["version"], init_resp["result"]["serverInfo"]["version"])
+        self.assertEqual(server_json["version"], "1.1.0")
         self.assertEqual(server_json["name"], "io.github.tuan10208-prog/ats-hiring-signals-mcp")
         self.assertLessEqual(len(server_json["description"]), 100)
         self.assertEqual(
@@ -134,6 +136,64 @@ class McpAndManifestTests(unittest.TestCase):
         self.assertEqual(payload["companies"][0]["ats_provider"], "ashby")
         self.assertEqual(len(payload["companies"][0]["jobs"]), 1)
         self.assertIn("hiring_signal", payload["companies"][0])
+
+    def test_mcp_discover_and_extract_workday_tenant(self) -> None:
+        def wd_transport(url: str, headers: dict[str, str], timeout: float, method: str = "GET", body=None):
+            if url == "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs" and method == "POST":
+                payload = {
+                    "total": 1,
+                    "jobPostings": [
+                        {
+                            "title": "Senior Rust Engineer",
+                            "externalPath": "/job/San-Jose/Senior-Rust-Engineer_R999",
+                            "locationsText": "San Jose, CA",
+                            "postedOn": "Posted Today",
+                        }
+                    ],
+                }
+            elif url == "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/job/San-Jose/Senior-Rust-Engineer_R999":
+                payload = {
+                    "jobPostingInfo": {
+                        "title": "Senior Rust Engineer",
+                        "jobReqId": "R999",
+                        "location": "San Jose, CA",
+                        "postedOn": "Posted Today",
+                        "jobDescription": "<p>Rust and TypeScript systems</p>",
+                    }
+                }
+            else:
+                return 404, {}, lambda n: b"", lambda: None
+
+            raw = json.dumps(payload).encode("utf-8")
+            pos = [0]
+
+            def read_fn(n: int) -> bytes:
+                out = raw[pos[0] : pos[0] + n]
+                pos[0] += len(out)
+                return out
+
+            return 200, {"content-type": "application/json"}, read_fn, lambda: None
+
+        client = ATSHttpClient(rate_limiter=PerHostRateLimiter(max_rps=1000.0), sleeper=lambda _: None, transport=wd_transport)
+        disc_resp = handle_mcp_request(
+            {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "discover_company_ats", "arguments": {"company": "adobe"}}},
+            client=client,
+        )
+        assert disc_resp is not None
+        disc_payload = json.loads(disc_resp["result"]["content"][0]["text"])
+        self.assertTrue(disc_payload["found"])
+        self.assertEqual(disc_payload["ats_provider"], "workday")
+        self.assertEqual(disc_payload["board_slug"], "adobe.wd5/external_experienced")
+
+        ext_resp = handle_mcp_request(
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "extract_ats_hiring_signals", "arguments": {"companies": ["adobe"]}}},
+            client=client,
+        )
+        assert ext_resp is not None
+        ext_payload = json.loads(ext_resp["result"]["content"][0]["text"])
+        self.assertEqual(ext_payload["companies"][0]["ats_provider"], "workday")
+        self.assertEqual(ext_payload["companies"][0]["jobs"][0]["id"], "R999")
+        self.assertIn("Rust", ext_payload["companies"][0]["jobs"][0]["tech_stack"])
 
 
 if __name__ == "__main__":

@@ -290,9 +290,9 @@ def _snapshot_payload(
         if uid:
             merged.setdefault(str(uid), None)
 
-    # Forget IDs of closed postings, but only when the adapter listed the complete board (SmartRecruiters pagination
-    # is partial on purpose) and the listing is non-empty (an empty listing must never wipe the history).
-    if res.ats_provider != "smartrecruiters" and res.all_board_job_ids:
+    # Forget IDs of closed postings, but only when the adapter listed the complete board (SmartRecruiters/Workday
+    # pagination is partial on purpose) and the listing is non-empty (an empty listing must never wipe the history).
+    if res.ats_provider not in ("smartrecruiters", "workday") and res.all_board_job_ids:
         on_board = set(res.all_board_job_ids)
         merged = {k: None for k in merged if k in on_board}
 

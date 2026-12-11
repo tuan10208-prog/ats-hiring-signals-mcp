@@ -14,9 +14,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.adapters import discover_ats_board  # noqa: E402
-from src.http_client import ATSHttpClient, ATSHttpError, RedirectBlockedError  # noqa: E402
+from src.http_client import ATSHttpClient, ATSHttpError, PerHostRateLimiter, RedirectBlockedError  # noqa: E402
 from src.security import (  # noqa: E402
     ALLOWED_ATS_HOSTS,
+    WORKDAY_HOST_RE,
+    WORKDAY_MAX_TENANT_MAP_ENTRIES,
+    WORKDAY_TENANT_MAP,
+    is_allowed_workday_host,
     parse_company_input,
     sanitize_recruiter_pii_text,
     strip_brand_suffixes,
@@ -224,6 +228,89 @@ class SecurityAndDiscoveryTests(unittest.TestCase):
         self.assertIn("[REDACTED_PHONE]", scrubbed)
         self.assertIn("[REDACTED_CONTACT]", scrubbed)
         self.assertIn("[REDACTED_PROFILE]", scrubbed)
+
+    def test_workday_host_regex_allowlist_static_map_and_tier0_parsing(self) -> None:
+        self.assertLessEqual(len(WORKDAY_TENANT_MAP), WORKDAY_MAX_TENANT_MAP_ENTRIES)
+        for req_tenant, expected in {
+            "nvidia": ("wd5", "NVIDIAExternalCareerSite"),
+            "salesforce": ("wd12", "External_Career_Site"),
+            "mastercard": ("wd1", "CorporateCareers"),
+            "adobe": ("wd5", "external_experienced"),
+        }.items():
+            self.assertEqual(WORKDAY_TENANT_MAP.get(req_tenant), expected)
+
+        for good_host in (
+            "nvidia.wd5.myworkdayjobs.com",
+            "salesforce.wd12.myworkdayjobs.com",
+            "mastercard.wd1.myworkdayjobs.com",
+            "adobe.wd5.myworkdayjobs.com",
+            "acme-corp.wd103.myworkdayjobs.com",
+        ):
+            self.assertTrue(bool(WORKDAY_HOST_RE.fullmatch(good_host)), good_host)
+            self.assertTrue(is_allowed_workday_host(good_host), good_host)
+
+        for bad_host in (
+            "myworkdayjobs.com",
+            "evil.myworkdayjobs.com",
+            "nvidia.wd.myworkdayjobs.com",
+            "nvidia.wd5x.myworkdayjobs.com",
+            "a.b.wd5.myworkdayjobs.com",
+            "nvidia.wd5.myworkdayjobs.com.evil.com",
+            "nvidia.wd5.myworkdayjobs.org",
+        ):
+            self.assertFalse(is_allowed_workday_host(bad_host), bad_host)
+            ok, reason, _ = validate_and_resolve_ats_url(f"https://{bad_host}/wday/cxs/x/site/jobs")
+            self.assertFalse(ok, bad_host)
+            self.assertIn("ALLOWED_ATS_HOSTS", reason)
+
+        # Tier-0 Workday URLs (root, locale prefix, job detail, CXS API, unmapped tenant URL, workday: prefix)
+        wd_cases = [
+            ("https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite", "nvidia.wd5/NVIDIAExternalCareerSite"),
+            (
+                "https://salesforce.wd12.myworkdayjobs.com/en-US/External_Career_Site/jobs",
+                "salesforce.wd12/External_Career_Site",
+            ),
+            (
+                "https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced/job/San-Jose/Engineer_R123",
+                "adobe.wd5/external_experienced",
+            ),
+            (
+                "https://mastercard.wd1.myworkdayjobs.com/wday/cxs/mastercard/CorporateCareers/jobs",
+                "mastercard.wd1/CorporateCareers",
+            ),
+            (
+                "https://acme-corp.wd3.myworkdayjobs.com/AcmeCareers",
+                "acme-corp.wd3/AcmeCareers",
+            ),
+            ("workday:nvidia", "nvidia.wd5/NVIDIAExternalCareerSite"),
+        ]
+        for raw, exp_slug in wd_cases:
+            parsed = parse_company_input(raw)
+            self.assertEqual(parsed.kind, "tier0_url", raw)
+            self.assertEqual(parsed.explicit_provider, "workday", raw)
+            self.assertEqual(parsed.explicit_slug, exp_slug, raw)
+
+        # Malformed Workday URLs are rejected cleanly instead of falling back to customer domain stem
+        for bad_url in (
+            "https://evil.myworkdayjobs.com/Site",
+            "https://a.b.wd5.myworkdayjobs.com/Site",
+            "https://unknown.wd5.myworkdayjobs.com",
+            "workday:unknowncompany",
+        ):
+            with self.assertRaises(ValueError, msg=bad_url):
+                parse_company_input(bad_url)
+
+        # Unmapped slug never brute-forces Workday shards/sites
+        seen_urls: list[str] = []
+
+        def recording_transport(url: str, headers: dict[str, str], timeout: float, method: str = "GET", body=None):
+            seen_urls.append(url)
+            return 404, {}, lambda n: b"", lambda: None
+
+        client = ATSHttpClient(rate_limiter=PerHostRateLimiter(max_rps=1000.0), transport=recording_transport)
+        _, winner = discover_ats_board(client, "unmappedf500co")
+        self.assertIsNone(winner)
+        self.assertFalse(any("myworkdayjobs.com" in u for u in seen_urls))
 
 
 if __name__ == "__main__":

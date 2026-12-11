@@ -211,7 +211,7 @@ def collect_actor_source_files(root: Path) -> list[dict[str, str]]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIR_NAMES)
         for fname in sorted(filenames):
-            if fname in _IGNORED_FILE_NAMES or fname.endswith(".pyc"):
+            if fname in _IGNORED_FILE_NAMES or fname.endswith(".pyc") or (fname.startswith("WAR_ROOM_SPEC") and fname.endswith(".md")):
                 continue
             full = Path(dirpath) / fname
             rel = full.relative_to(root).as_posix()
@@ -371,7 +371,13 @@ def publish_actor(
     if not build or build.get("status") != "SUCCEEDED":
         raise RuntimeError(f"Actor build did not succeed: {build}")
 
-    warnings = _apply_ppe_pricing(actor_client, payloads["ppe_manifest"])
+    if existing is None:
+        warnings = _apply_ppe_pricing(actor_client, payloads["ppe_manifest"])
+    else:
+        # Never resend pricingInfos when updating an existing Actor (avoids Apify 14-day monetization lock).
+        warnings = [
+            "Skipped pricingInfos update on existing Actor to preserve active PPE pricing and avoid 14-day lock."
+        ]
 
     run = actor_client.call(
         run_input=smoke_input or payloads["smoke_input"],

@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tuan10208-prog/ats-hiring-signals-mcp",
   "title": "ATS Hiring Signals & Tech Stack Radar (MCP/n8n)",
-  "description": "ATS jobs, tech stack & hiring signals across Greenhouse, Lever, Ashby, SmartRecruiters & Workable.",
-  "version": "1.0.0",
+  "description": "ATS jobs & hiring signals: Greenhouse, Lever, Ashby, SmartRecruiters, Workable & Workday CXS.",
+  "version": "1.1.0",
   "websiteUrl": "https://apify.com/aurelia-labs/ats-hiring-signals-mcp",
   "repository": {
     "url": "https://github.com/tuan10208-prog/ats-hiring-signals-mcp",

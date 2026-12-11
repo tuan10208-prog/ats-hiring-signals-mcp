@@ -1,18 +1,19 @@
 # ATS Hiring Signals & Tech Stack Radar (`aurelia-labs/ats-hiring-signals-mcp`)
 
 Turn any **company watchlist** (domains, ATS URLs, or slugs) into **newly posted jobs (`onlyNewJobs` KV diff) + structured company hiring signals & tech stack radar** — zero browser overhead.
-Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruiters**, and **Workable** (`<= 512MB` RAM, `certifi`-pinned TLS), built for GTM/RevOps pipelines, recruiting workflows, and **MCP clients**.
+Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruiters**, **Workable**, and **Workday CXS (Fortune 500)** (`<= 512MB` RAM, `certifi`-pinned TLS), built for GTM/RevOps pipelines, recruiting workflows, and **MCP clients**.
 
 ---
 
 ## Core Architecture & Engineering Guarantees
 
-- **5 Official Public ATS Adapters:**
+- **6 Official Public ATS Adapters:**
   - **Greenhouse** (`boards-api.greenhouse.io`): fetches `?content=true` and decodes entities via `html.unescape`.
   - **Lever US & EU** (`api.lever.co` & `api.eu.lever.co`): combines `descriptionPlain + lists[] + additionalPlain`.
   - **Ashby** (`api.ashbyhq.com`): fetches `?includeCompensation=true` and extracts structured salary bands & equity flags.
   - **SmartRecruiters** (`api.smartrecruiters.com`): paginates `limit=100` summaries, applies stage-1 filters (`departmentFilter`, `onlyNewJobs`, metadata keywords) first, and fetches details concurrently with `ThreadPoolExecutor(6)`.
   - **Workable** (`apply.workable.com`): v1 widget API with `?details=true` gated behind the `includeWorkableDetails` feature flag.
+  - **Workday CXS (Fortune 500)** (`*.wdN.myworkdayjobs.com`): strict regex host allowlist (`^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$`), static curated tenant map (`nvidia`, `salesforce`, `mastercard`, `adobe`; zero shard/site brute-forcing) or full Tier-0 Workday URLs, `POST /wday/cxs/{tenant}/{site}/jobs` (`limit <= 20`) via `_PinnedHTTPSConnection`, polite sequential delays, deadline guard, and `GET` job details.
 - **Strict Tier-0 + Tier-2 Discovery (`SlugOwnershipVerifier`):**
   - Never fetches customer marketing domains (zero Tier-1 HTML crawling).
   - Restricts outbound HTTP strictly to allowlisted ATS API hosts with **redirects disabled** and DNS public-IP pinning.

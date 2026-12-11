@@ -524,6 +524,75 @@ class BillingAndDiffTests(unittest.TestCase):
             ["greenhouse:acme:1", "greenhouse:acme:2"],
         )
 
+    def test_workday_baseline_only_new_and_alias_dedupe(self) -> None:
+        stores: dict[str, _FakeKVS] = {}
+        pricing = _FakePricingInfo(
+            "PAY_PER_EVENT",
+            True,
+            {"job_extracted": Decimal("0.002"), "company_signal_synthesized": Decimal("0.01")},
+        )
+        postings = [
+            {"title": "Role 1", "externalPath": "/job/Role-1_JR1", "locationsText": "Austin", "postedOn": "Posted Today"},
+            {"title": "Role 2", "externalPath": "/job/Role-2_JR2", "locationsText": "Austin", "postedOn": "Posted Today"},
+        ]
+
+        def wd_transport(url: str, headers: dict[str, str], timeout: float, method: str = "GET", body=None):
+            if url == "https://mastercard.wd1.myworkdayjobs.com/wday/cxs/mastercard/CorporateCareers/jobs" and method == "POST":
+                payload: object = {"total": len(postings), "jobPostings": list(postings)}
+            elif "/job/Role-" in url:
+                req_id = url.rsplit("_", 1)[-1]
+                payload = {
+                    "jobPostingInfo": {
+                        "title": f"Role {req_id}",
+                        "jobReqId": req_id,
+                        "location": "Austin, TX",
+                        "postedOn": "Posted Today",
+                        "jobDescription": "<p>Python and PostgreSQL</p>",
+                    }
+                }
+            else:
+                return 404, {}, lambda n: b"", lambda: None
+            raw = json.dumps(payload).encode("utf-8")
+            pos = [0]
+
+            def read_fn(n: int) -> bytes:
+                out = raw[pos[0] : pos[0] + n]
+                pos[0] += len(out)
+                return out
+
+            return 200, {"content-type": "application/json"}, read_fn, lambda: None
+
+        client = ATSHttpClient(rate_limiter=PerHostRateLimiter(max_rps=1000.0), sleeper=lambda _: None, transport=wd_transport)
+
+        # 1. Baseline skips detail GETs and bills nothing, storing all 2 Workday job_uids
+        actor_base = _FakeActor(
+            {"companies": ["mastercard"], "baselineOnly": True},
+            pricing_info=pricing,
+            shared_stores=stores,
+        )
+        asyncio.run(run_apify_actor(actor=actor_base, client=client))
+        self.assertEqual(actor_base.charges, [])
+        self.assertEqual(actor_base.pushed, [])
+
+        # 2. New job JR3 arrives; run with both mapped tenant and Tier-0 URL aliases -> bills ONLY 1 job + 1 signal!
+        postings.append(
+            {"title": "Role 3", "externalPath": "/job/Role-3_JR3", "locationsText": "New York", "postedOn": "Posted Today"}
+        )
+        actor_delta = _FakeActor(
+            {
+                "companies": ["mastercard", "https://mastercard.wd1.myworkdayjobs.com/CorporateCareers"],
+                "onlyNewJobs": True,
+                "includeHiringSignals": True,
+            },
+            pricing_info=pricing,
+            shared_stores=stores,
+        )
+        asyncio.run(run_apify_actor(actor=actor_delta, client=client))
+        self.assertEqual(actor_delta.charges, [("job_extracted", 1), ("company_signal_synthesized", 1)])
+        jobs_pushed = [x for x in actor_delta.pushed if x.get("record_type") == "job"]
+        self.assertEqual(len(jobs_pushed), 1)
+        self.assertEqual(jobs_pushed[0]["id"], "JR3")
+
 
 if __name__ == "__main__":
     unittest.main()

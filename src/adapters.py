@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""5 ATS Adapters (Greenhouse, Lever US/EU, Ashby, SmartRecruiters, Workable) & Tier-0/Tier-2 Discovery."""
+"""6 ATS Adapters (Greenhouse, Lever US/EU, Ashby, SmartRecruiters, Workable, Workday CXS) & Discovery."""
 
 from __future__ import annotations
 
@@ -19,7 +19,11 @@ from .http_client import ATSHttpClient, ATSHttpError, LARGE_PAYLOAD_BYTES
 from .security import (
     ParsedCompanyInput,
     OwnershipVerification,
+    format_workday_board_slug,
+    is_allowed_workday_host,
     parse_company_input,
+    parse_workday_board_slug,
+    resolve_workday_tenant,
     sanitize_recruiter_pii_text,
     strip_recruiter_pii_fields,
     verify_slug_ownership,
@@ -31,6 +35,10 @@ DEFAULT_MAX_JOBS_PER_COMPANY = 50
 SMARTRECRUITERS_PAGE_SIZE = 100
 SMARTRECRUITERS_MAX_LIST_PAGES = 20
 SMARTRECRUITERS_DETAIL_WORKERS = 6
+WORKDAY_PAGE_SIZE = 20
+WORKDAY_MAX_LIST_PAGES = 50
+WORKDAY_MAX_OFFSET = 2000
+WORKDAY_REQUEST_DELAY_SECS = 0.5
 DESCRIPTION_TEXT_CAP_CHARS = 8000
 
 
@@ -67,6 +75,7 @@ _TIER2_PROVIDER_ORDER: tuple[str, ...] = (
     "lever_eu",
     "smartrecruiters",
     "workable",
+    "workday",
 )
 
 
@@ -263,6 +272,12 @@ def board_web_url(provider: str, slug: str) -> str:
         return f"https://jobs.smartrecruiters.com/{quoted}"
     if provider == "workable":
         return f"https://apply.workable.com/{quoted}"
+    if provider == "workday":
+        parsed_wd = parse_workday_board_slug(slug)
+        if parsed_wd is None:
+            return ""
+        tenant, shard, site = parsed_wd
+        return f"https://{tenant}.{shard}.myworkdayjobs.com/{urllib.parse.quote(site, safe='-_')}"
     return ""
 
 
@@ -308,13 +323,14 @@ def _build_job_record(
     compensation: dict[str, Any] | None = None,
     extra_meta: dict[str, Any] | None = None,
     is_new: bool | None = None,
+    display_id: str | None = None,
 ) -> dict[str, Any]:
     job_uid = f"{ats_provider}:{board_slug}:{raw_id}"
     tech_stack = extract_tech_stack(f"{title}\n{department}\n{description_text}")
     rec: dict[str, Any] = {
         "record_type": "job",
         "job_uid": job_uid,
-        "id": str(raw_id),
+        "id": str(display_id or raw_id),
         "ats_provider": ats_provider,
         "board_slug": board_slug,
         "company": company or board_slug,
@@ -342,7 +358,7 @@ def _build_job_record(
 
 
 # ---------------------------------------------------------------------------
-# 5 ATS Adapters
+# 6 ATS Adapters
 # ---------------------------------------------------------------------------
 
 
@@ -1163,8 +1179,381 @@ def _extract_workable(
     )
 
 
+_WORKDAY_DAYS_AGO_RE = re.compile(r"(\d+)\+?\s*days?\s*ago", re.IGNORECASE)
+
+
+def _workday_cxs_base_url(tenant: str, shard: str, site: str) -> str:
+    host = f"{tenant}.{shard}.myworkdayjobs.com"
+    if not is_allowed_workday_host(host):
+        raise ValueError(f"Blocked invalid Workday host: {host!r}")
+    return f"https://{host}/wday/cxs/{urllib.parse.quote(tenant, safe='-')}/{urllib.parse.quote(site, safe='-_.')}"
+
+
+def _sanitize_workday_external_path(external_path: str) -> str:
+    cleaned = (external_path or "").strip()
+    if not cleaned or "://" in cleaned or cleaned.startswith("//"):
+        return ""
+    cleaned = cleaned.split("#", 1)[0].split("?", 1)[0]
+    if not cleaned.startswith("/"):
+        cleaned = "/" + cleaned
+    segments = [seg for seg in cleaned.split("/") if seg]
+    if not segments or any(seg in (".", "..") for seg in segments):
+        return ""
+    return "/" + "/".join(urllib.parse.quote(seg, safe="-_.~") for seg in segments)
+
+
+def _parse_workday_posted_on(
+    posted_on: Any,
+    start_date: Any = None,
+    *,
+    now: datetime | None = None,
+) -> tuple[datetime | None, str]:
+    dt = _parse_iso_or_epoch_ts(start_date)
+    if dt is None:
+        dt = _parse_iso_or_epoch_ts(posted_on)
+    if dt is None and isinstance(posted_on, str):
+        text = posted_on.strip().lower()
+        ref_now = now or datetime.now(timezone.utc)
+        if "today" in text:
+            dt = ref_now
+        elif "yesterday" in text:
+            dt = ref_now - timedelta(days=1)
+        else:
+            m = _WORKDAY_DAYS_AGO_RE.search(text)
+            if m:
+                dt = ref_now - timedelta(days=int(m.group(1)))
+    if dt is None:
+        return None, ""
+    return dt, dt.isoformat().replace("+00:00", "Z")
+
+
+def _extract_workday_descriptor(raw_val: Any) -> str:
+    if isinstance(raw_val, str):
+        return raw_val.strip()
+    if isinstance(raw_val, dict):
+        for key in ("descriptor", "label", "name", "title"):
+            val = raw_val.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
+def _sleep_workday_delay(
+    client: ATSHttpClient,
+    delay_secs: float,
+    *,
+    deadline: float | None,
+) -> bool:
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or delay_secs > remaining:
+            return False
+    if delay_secs > 0:
+        if getattr(client, "_has_custom_sleeper", False):
+            client._sleeper(delay_secs)
+        else:
+            time.sleep(delay_secs)
+    if deadline is not None and time.monotonic() >= deadline:
+        return False
+    return True
+
+
+def _extract_workday(
+    client: ATSHttpClient,
+    slug: str,
+    *,
+    max_jobs: int,
+    dept_filters: tuple[str, ...],
+    kw_filters: tuple[str, ...],
+    only_new_jobs: bool,
+    seen_job_ids: set[str],
+    ownership: OwnershipVerification | None = None,
+    deadline: float | None = None,
+    baseline: bool = False,
+    prefetched_first_page: dict[str, Any] | None = None,
+    request_delay: float = WORKDAY_REQUEST_DELAY_SECS,
+) -> CompanyExtractionResult:
+    """Paginate Workday CXS POST /jobs (limit<=20) and sequentially GET details with delay & deadline checks."""
+    parsed_wd = parse_workday_board_slug(slug)
+    if parsed_wd is None:
+        return CompanyExtractionResult(
+            input_raw=slug,
+            status="error",
+            ats_provider="workday",
+            board_slug=slug,
+            error=f"Invalid Workday board slug: {slug!r}",
+        )
+    tenant, shard, site = parsed_wd
+    base_cxs = _workday_cxs_base_url(tenant, shard, site)
+    list_url = f"{base_cxs}/jobs"
+    web_board_url = board_web_url("workday", slug)
+
+    offset = 0
+    total_open = 0
+    board_name = tenant
+    dept_counts: dict[str, int] = {}
+    wp_counts: dict[str, int] = {}
+    all_ids: list[str] = []
+    meta_hits: list[dict[str, Any]] = []
+    body_fallback_candidates: list[dict[str, Any]] = []
+    deadline_reached = False
+    made_http_request = prefetched_first_page is not None
+    page_limit = min(WORKDAY_PAGE_SIZE, 20)
+
+    for _page in range(WORKDAY_MAX_LIST_PAGES):
+        if offset == 0 and isinstance(prefetched_first_page, dict):
+            page_data = prefetched_first_page
+        else:
+            if deadline is not None and time.monotonic() >= deadline:
+                deadline_reached = True
+                break
+            if made_http_request:
+                if not _sleep_workday_delay(client, request_delay, deadline=deadline):
+                    deadline_reached = True
+                    break
+            resp = client.post_json(
+                list_url,
+                {
+                    "appliedFacets": {},
+                    "limit": page_limit,
+                    "offset": offset,
+                    "searchText": "",
+                },
+                accept_404=True,
+            )
+            made_http_request = True
+            if resp.status == 404 or not isinstance(resp.data, dict):
+                if offset == 0:
+                    return CompanyExtractionResult(
+                        input_raw=slug,
+                        status="not_found",
+                        ats_provider="workday",
+                        board_slug=slug,
+                        board_url=web_board_url,
+                    )
+                break
+            page_data = resp.data
+
+        # Workday CXS typically populates `total` only on offset=0 and returns 0 on subsequent pages.
+        raw_total = int(page_data.get("total") or 0)
+        if offset == 0 and raw_total > 0:
+            total_open = raw_total
+        elif raw_total > total_open:
+            total_open = raw_total
+
+        postings = page_data.get("jobPostings") or []
+        if not postings:
+            break
+
+        for item in postings:
+            if not isinstance(item, dict):
+                continue
+            ext_path = _sanitize_workday_external_path(str(item.get("externalPath") or ""))
+            if not ext_path:
+                continue
+            raw_id = ext_path.lstrip("/")
+            job_uid = f"workday:{slug}:{raw_id}"
+            all_ids.append(job_uid)
+
+            title = str(item.get("title") or "").strip()
+            loc_text = str(item.get("locationsText") or "").strip()
+            posted_on_raw = str(item.get("postedOn") or "").strip()
+            remote_raw = str(item.get("remoteType") or "").strip()
+            bullets = [str(b).strip() for b in (item.get("bulletFields") or []) if b is not None and str(b).strip()]
+            wp = infer_workplace_type(explicit=remote_raw, location=loc_text, title=title)
+            wp_counts[wp] = wp_counts.get(wp, 0) + 1
+
+            is_new = job_uid not in seen_job_ids
+            if only_new_jobs and not is_new:
+                continue
+
+            summary_entry = {
+                "raw_id": raw_id,
+                "job_uid": job_uid,
+                "external_path": ext_path,
+                "title": title,
+                "locations_text": loc_text,
+                "posted_on": posted_on_raw,
+                "remote_type": remote_raw,
+                "bullet_fields": bullets,
+                "is_new": is_new,
+            }
+            if matches_keywords((title, loc_text, " ".join(bullets)), kw_filters):
+                meta_hits.append(summary_entry)
+            elif kw_filters:
+                body_fallback_candidates.append(summary_entry)
+
+        page_count = len(postings)
+        del postings
+        del page_data
+        offset += page_count
+
+        if total_open > 0 and offset >= total_open:
+            break
+        if offset >= WORKDAY_MAX_OFFSET or page_count < page_limit:
+            break
+        if baseline:
+            continue
+        if not dept_filters and not kw_filters and len(meta_hits) >= max_jobs:
+            break
+        if not dept_filters and kw_filters and len(meta_hits) >= max_jobs:
+            break
+        if (dept_filters or kw_filters) and not only_new_jobs and (
+            len(meta_hits) + len(body_fallback_candidates)
+        ) >= max(max_jobs * 3, 60):
+            break
+
+    if total_open == 0 and all_ids:
+        total_open = len(all_ids)
+
+    if baseline:
+        to_fetch: list[dict[str, Any]] = []
+    elif dept_filters:
+        cap = max(max_jobs * 3, 60)
+        if kw_filters:
+            need_more = max(0, cap - len(meta_hits))
+            fallback_cap = min(len(body_fallback_candidates), max(need_more, 30), 60)
+            to_fetch = meta_hits[:cap] + body_fallback_candidates[:fallback_cap]
+        else:
+            to_fetch = meta_hits[:cap]
+    elif kw_filters:
+        need_more = max(0, max_jobs - len(meta_hits))
+        fallback_cap = min(len(body_fallback_candidates), max(need_more * 2, 30), 60)
+        to_fetch = meta_hits[:max_jobs] + body_fallback_candidates[:fallback_cap]
+    else:
+        to_fetch = meta_hits[:max_jobs]
+
+    del meta_hits
+    del body_fallback_candidates
+
+    jobs: list[dict[str, Any]] = []
+    for summary in to_fetch:
+        if len(jobs) >= max_jobs:
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            deadline_reached = True
+            break
+        if made_http_request or jobs:
+            if not _sleep_workday_delay(client, request_delay, deadline=deadline):
+                deadline_reached = True
+                break
+
+        det_url = f"{base_cxs}{summary['external_path']}"
+        try:
+            det_resp = client.get_json(det_url, accept_404=True)
+            made_http_request = True
+        except ATSHttpError:
+            made_http_request = True
+            continue
+        if det_resp.status == 404 or not isinstance(det_resp.data, dict):
+            continue
+
+        detail = strip_recruiter_pii_fields(det_resp.data)
+        info = detail.get("jobPostingInfo")
+        if not isinstance(info, dict):
+            info = detail
+
+        title = str(info.get("title") or summary["title"]).strip()
+        job_req_id = str(
+            info.get("jobReqId") or (summary["bullet_fields"][0] if summary["bullet_fields"] else "")
+        ).strip()
+
+        primary_loc = str(info.get("location") or summary["locations_text"]).strip()
+        add_locs = [
+            str(x).strip()
+            for x in (info.get("additionalLocations") or [])
+            if x and str(x).strip()
+        ]
+        all_locs = list(dict.fromkeys(x for x in [primary_loc, *add_locs] if x))
+        loc = "; ".join(all_locs)
+
+        posted_on_raw = str(info.get("postedOn") or summary["posted_on"]).strip()
+        _, published_at = _parse_workday_posted_on(posted_on_raw, info.get("startDate"))
+
+        dept = _extract_workday_descriptor(
+            info.get("jobFamilyGroup") or info.get("department") or info.get("jobCategory")
+        )
+        team = _extract_workday_descriptor(info.get("jobFamily") or info.get("team"))
+        if team == dept:
+            team = ""
+        if dept:
+            dept_counts[dept] = dept_counts.get(dept, 0) + 1
+
+        if not matches_department(dept, team, dept_filters):
+            del detail
+            continue
+
+        raw_desc = str(info.get("jobDescription") or "")
+        unescape_needed = bool(raw_desc and "<" not in raw_desc and "&lt;" in raw_desc)
+        clean_desc = html_to_clean_text(raw_desc, unescape_first=unescape_needed) if raw_desc else ""
+        if not matches_keywords((title, dept, team, loc, clean_desc, job_req_id), kw_filters):
+            del detail
+            continue
+
+        wp = infer_workplace_type(
+            explicit=str(info.get("remoteType") or summary["remote_type"] or ""),
+            location=loc,
+            title=title,
+        )
+        ext_url = str(info.get("externalUrl") or "").strip()
+        canonical_job_url = f"{web_board_url}{summary['external_path']}"
+        source_url = ext_url or canonical_job_url
+        apply_url = ext_url or canonical_job_url
+
+        comp_name = str(info.get("companyName") or detail.get("companyName") or "").strip()
+        if comp_name and board_name == tenant:
+            board_name = comp_name
+
+        extra_meta: dict[str, Any] = {"external_path": summary["external_path"]}
+        if job_req_id:
+            extra_meta["job_req_id"] = job_req_id
+        if posted_on_raw:
+            extra_meta["posted_on"] = posted_on_raw
+
+        del detail
+        jobs.append(
+            _build_job_record(
+                ats_provider="workday",
+                board_slug=slug,
+                raw_id=summary["raw_id"],
+                display_id=job_req_id or summary["raw_id"],
+                company=board_name or tenant,
+                title=title,
+                department=dept,
+                team=team,
+                location=loc,
+                workplace_type=wp,
+                employment_type=str(info.get("timeType") or ""),
+                published_at=published_at,
+                updated_at=published_at,
+                source_url=source_url,
+                apply_url=apply_url,
+                description_text=clean_desc,
+                extra_meta=extra_meta,
+                is_new=summary["is_new"] if only_new_jobs or seen_job_ids else None,
+            )
+        )
+
+    return CompanyExtractionResult(
+        input_raw=slug,
+        status="extracted" if jobs else ("no_matching_jobs" if total_open > 0 else "not_found"),
+        ats_provider="workday",
+        board_slug=slug,
+        board_name=board_name,
+        board_url=web_board_url,
+        ownership=ownership,
+        total_open_roles=total_open,
+        matched_jobs_total=len(jobs),
+        jobs=jobs,
+        all_board_job_ids=all_ids,
+        board_department_counts=dept_counts,
+        board_workplace_counts=wp_counts,
+        deadline_reached=deadline_reached,
+    )
+
+
 # ---------------------------------------------------------------------------
-# Tier-0 + Tier-2 Discovery (Strictly 5 ATS API hosts, NO redirects, NO customer domain fetch)
+# Tier-0 + Tier-2 Discovery (Strictly allowlisted ATS/Workday hosts, NO redirects, NO customer domain fetch)
 # ---------------------------------------------------------------------------
 
 
@@ -1178,6 +1567,8 @@ class _ProbeCandidate:
     latest_ts: datetime | None
     ownership: OwnershipVerification
     prefetched_ashby: CompanyExtractionResult | None = None
+    prefetched_workday_page: dict[str, Any] | None = None
+    deadline_reached: bool = False
 
     def rank_key(self) -> tuple[int, int, int]:
         domain_bonus = 1 if "absolute_url_host" in self.ownership.matched_signals else 0
@@ -1202,6 +1593,7 @@ def _probe_single_ats(
     kw_filters: tuple[str, ...],
     only_new_jobs: bool,
     seen_job_ids: set[str],
+    deadline: float | None = None,
 ) -> _ProbeCandidate | None:
     quoted = urllib.parse.quote(slug, safe="-_.")
     try:
@@ -1349,6 +1741,73 @@ def _probe_single_ats(
             if not ownership.verified:
                 return None
             return _ProbeCandidate("workable", slug, total, board_name or slug, sample_urls, latest_ts, ownership)
+
+        if provider == "workday":
+            mapped = resolve_workday_tenant(slug)
+            if mapped is None:
+                return None
+            tenant, shard, site = mapped
+            board_slug = format_workday_board_slug(tenant, shard, site)
+            if deadline is not None and time.monotonic() >= deadline:
+                return _ProbeCandidate(
+                    "workday",
+                    board_slug,
+                    0,
+                    tenant,
+                    [],
+                    None,
+                    OwnershipVerification(True, "curated_workday_map_deadline", ("curated_workday_map",)),
+                    deadline_reached=True,
+                )
+            list_url = f"{_workday_cxs_base_url(tenant, shard, site)}/jobs"
+            resp = client.post_json(
+                list_url,
+                {
+                    "appliedFacets": {},
+                    "limit": min(WORKDAY_PAGE_SIZE, 20),
+                    "offset": 0,
+                    "searchText": "",
+                },
+                accept_404=True,
+            )
+            if resp.status == 404 or not isinstance(resp.data, dict):
+                return None
+            postings = resp.data.get("jobPostings") or []
+            total = int(resp.data.get("total") or 0)
+            if total <= 0 and isinstance(postings, list):
+                total = len(postings)
+            web_base = board_web_url("workday", board_slug)
+            sample_urls = [
+                f"{web_base}{_sanitize_workday_external_path(str(p.get('externalPath') or ''))}"
+                for p in postings[:10]
+                if isinstance(p, dict) and p.get("externalPath")
+            ]
+            latest_ts = None
+            for p in postings[:15]:
+                if isinstance(p, dict):
+                    dt, _ = _parse_workday_posted_on(p.get("postedOn"))
+                    if dt is not None and (latest_ts is None or dt > latest_ts):
+                        latest_ts = dt
+            ownership = verify_slug_ownership(
+                target,
+                ats_provider="workday",
+                board_slug=board_slug,
+                total_jobs=total,
+                board_name=tenant,
+                sample_job_urls=sample_urls,
+            )
+            if not ownership.verified:
+                return None
+            return _ProbeCandidate(
+                "workday",
+                board_slug,
+                total,
+                tenant,
+                sample_urls,
+                latest_ts,
+                ownership,
+                prefetched_workday_page=resp.data,
+            )
     except ATSHttpError:
         return None
     return None
@@ -1363,6 +1822,7 @@ def discover_ats_board(
     kw_filters: tuple[str, ...] = (),
     only_new_jobs: bool = False,
     seen_job_ids: set[str] | None = None,
+    deadline: float | None = None,
 ) -> tuple[ParsedCompanyInput, _ProbeCandidate | None]:
     """Resolve company target using ONLY Tier-0 explicit ATS URL parsing and Tier-2 5-host ATS probes."""
     target = parse_company_input(raw_company)
@@ -1396,6 +1856,7 @@ def discover_ats_board(
                     kw_filters=kw_filters,
                     only_new_jobs=only_new_jobs,
                     seen_job_ids=seen,
+                    deadline=deadline,
                 )
                 for provider in _TIER2_PROVIDER_ORDER
             ]
@@ -1446,6 +1907,7 @@ def extract_company_jobs(
             kw_filters=kw_filters,
             only_new_jobs=only_new_jobs,
             seen_job_ids=seen,
+            deadline=deadline,
         )
     except ValueError as exc:
         return CompanyExtractionResult(input_raw=raw_company, status="error", error=str(exc))
@@ -1457,6 +1919,18 @@ def extract_company_jobs(
             input_raw=raw_company,
             status="not_found",
             error="No ownership-verified active ATS board found via Tier-0/Tier-2 discovery",
+        )
+
+    if winner.deadline_reached:
+        return CompanyExtractionResult(
+            input_raw=raw_company,
+            status="no_matching_jobs",
+            ats_provider=winner.provider,
+            board_slug=winner.slug,
+            board_name=winner.board_name,
+            board_url=board_web_url(winner.provider, winner.slug),
+            ownership=winner.ownership,
+            deadline_reached=True,
         )
 
     try:
@@ -1524,6 +1998,20 @@ def extract_company_jobs(
                 seen_job_ids=seen,
                 include_workable_details=include_workable_details,
                 ownership=winner.ownership,
+            )
+        elif winner.provider == "workday":
+            result = _extract_workday(
+                client,
+                winner.slug,
+                max_jobs=clamped_max,
+                dept_filters=dept_filters,
+                kw_filters=kw_filters,
+                only_new_jobs=only_new_jobs,
+                seen_job_ids=seen,
+                ownership=winner.ownership,
+                deadline=deadline,
+                baseline=baseline,
+                prefetched_first_page=winner.prefetched_workday_page,
             )
         else:
             return CompanyExtractionResult(input_raw=raw_company, status="error", error=f"Unsupported provider {winner.provider}")

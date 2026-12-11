@@ -6,7 +6,7 @@
     "companies": {
       "title": "Target Companies (Domain, ATS URL, or Slug)",
       "type": "array",
-      "description": "List of company domains (e.g. 'linear.app', 'datadoghq.com'), explicit ATS URLs (e.g. 'https://jobs.lever.co/palantir'), or board slugs (e.g. 'stripe', 'anthropic', 'BoschGroup'). Customer domains are never fetched directly.",
+      "description": "List of company domains (e.g. 'linear.app', 'datadoghq.com'), explicit ATS URLs (e.g. 'https://jobs.lever.co/palantir', 'https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite'), or board slugs / mapped Workday tenants (e.g. 'stripe', 'anthropic', 'BoschGroup', 'nvidia', 'salesforce'). Customer domains are never fetched directly.",
       "editor": "stringList",
       "prefill": ["stripe", "linear", "https://jobs.lever.co/palantir"]
     },

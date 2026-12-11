@@ -10,7 +10,7 @@ import socket
 from typing import Any
 import urllib.parse
 
-# Strict outbound allowlist: ONLY official public ATS API hosts (5 ATS providers; Lever supports US + EU).
+# Strict outbound allowlist: ONLY official public ATS API hosts (5 static ATS API hosts + Workday CXS regex).
 # Customer domains are NEVER fetched (Tier-1 crawling is forbidden by War-Room spec).
 ALLOWED_ATS_HOSTS: frozenset[str] = frozenset(
     {
@@ -23,6 +23,19 @@ ALLOWED_ATS_HOSTS: frozenset[str] = frozenset(
     }
 )
 
+WORKDAY_HOST_RE = re.compile(r"^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$")
+WORKDAY_SITE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_WORKDAY_LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[A-Za-z]{2,4})?$")
+WORKDAY_MAX_TENANT_MAP_ENTRIES = 100
+
+# Curated static Fortune 500 tenant -> (shard, site) map (never brute-forced; max 100 entries).
+WORKDAY_TENANT_MAP: dict[str, tuple[str, str]] = {
+    "nvidia": ("wd5", "NVIDIAExternalCareerSite"),
+    "salesforce": ("wd12", "External_Career_Site"),
+    "mastercard": ("wd1", "CorporateCareers"),
+    "adobe": ("wd5", "external_experienced"),
+}
+
 # Shared ATS web/API hosts that do NOT constitute a customer custom domain in SlugOwnershipVerifier.
 SHARED_ATS_DOMAINS: frozenset[str] = frozenset(
     {
@@ -31,6 +44,7 @@ SHARED_ATS_DOMAINS: frozenset[str] = frozenset(
         "ashbyhq.com",
         "smartrecruiters.com",
         "workable.com",
+        "myworkdayjobs.com",
     }
 )
 
@@ -107,7 +121,7 @@ class ParsedCompanyInput:
 
     raw: str
     kind: str  # "tier0_url" | "domain" | "slug"
-    explicit_provider: str | None = None  # "greenhouse" | "lever" | "lever_eu" | "ashby" | "smartrecruiters" | "workable"
+    explicit_provider: str | None = None  # "greenhouse" | "lever" | "lever_eu" | "ashby" | "smartrecruiters" | "workable" | "workday"
     explicit_slug: str | None = None
     requested_domain: str | None = None
     candidate_slugs: tuple[str, ...] = ()
@@ -131,6 +145,71 @@ def is_valid_slug(slug: str) -> bool:
     if not cleaned or ".." in cleaned or cleaned.startswith("."):
         return False
     return bool(SAFE_SLUG_RE.match(cleaned))
+
+
+def is_valid_workday_site(site: str) -> bool:
+    """Validate Workday career site path segment without path traversal."""
+    if not isinstance(site, str):
+        return False
+    cleaned = site.strip()
+    if not cleaned or ".." in cleaned or cleaned.startswith("."):
+        return False
+    return bool(WORKDAY_SITE_RE.fullmatch(cleaned))
+
+
+def is_allowed_workday_host(host: str) -> bool:
+    """Return True iff host matches strict ^[a-z0-9-]+\\.wd\\d+\\.myworkdayjobs\\.com$."""
+    norm = (host or "").strip().lower().rstrip(".")
+    if not norm or "\n" in norm or "\r" in norm:
+        return False
+    return bool(WORKDAY_HOST_RE.fullmatch(norm))
+
+
+def is_allowed_ats_host(host: str) -> bool:
+    """Return True iff host is in ALLOWED_ATS_HOSTS or matches the Workday CXS host regex."""
+    norm = (host or "").strip().lower().rstrip(".")
+    if not norm or "\n" in norm or "\r" in norm:
+        return False
+    return norm in ALLOWED_ATS_HOSTS or is_allowed_workday_host(norm)
+
+
+def format_workday_board_slug(tenant: str, shard: str, site: str) -> str:
+    """Format canonical Workday board slug as '{tenant}.{shard}/{site}'."""
+    return f"{tenant.strip().lower()}.{shard.strip().lower()}/{site.strip()}"
+
+
+def parse_workday_board_slug(board_slug: str) -> tuple[str, str, str] | None:
+    """Parse '{tenant}.{shard}/{site}' into validated (tenant, shard, site) or None."""
+    if not isinstance(board_slug, str) or "/" not in board_slug:
+        return None
+    host_prefix, site = board_slug.split("/", 1)
+    if "." not in host_prefix:
+        return None
+    tenant, shard = host_prefix.split(".", 1)
+    tenant_l = tenant.strip().lower()
+    shard_l = shard.strip().lower()
+    site_s = site.strip()
+    if not is_allowed_workday_host(f"{tenant_l}.{shard_l}.myworkdayjobs.com"):
+        return None
+    if not is_valid_workday_site(site_s):
+        return None
+    return tenant_l, shard_l, site_s
+
+
+def resolve_workday_tenant(tenant: str) -> tuple[str, str, str] | None:
+    """Resolve a known Fortune 500 tenant from the bounded static WORKDAY_TENANT_MAP."""
+    if len(WORKDAY_TENANT_MAP) > WORKDAY_MAX_TENANT_MAP_ENTRIES:
+        raise ValueError(f"WORKDAY_TENANT_MAP exceeds {WORKDAY_MAX_TENANT_MAP_ENTRIES} entry cap")
+    key = (tenant or "").strip().lower()
+    mapped = WORKDAY_TENANT_MAP.get(key)
+    if mapped is None:
+        return None
+    shard, site = mapped
+    shard_l = shard.strip().lower()
+    site_s = site.strip()
+    if not is_allowed_workday_host(f"{key}.{shard_l}.myworkdayjobs.com") or not is_valid_workday_site(site_s):
+        return None
+    return key, shard_l, site_s
 
 
 def extract_registrable_domain(raw_url_or_host: str) -> str:
@@ -318,6 +397,42 @@ def _parse_tier0_ats_url(raw: str) -> ParsedCompanyInput | None:
                 canonical_stem=strip_brand_suffixes(slug),
             )
 
+    # Workday CXS (strict ^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$ allowlist)
+    if host == "myworkdayjobs.com" or host.endswith(".myworkdayjobs.com"):
+        if not is_allowed_workday_host(host):
+            raise ValueError(f"Blocked invalid Workday host: {host!r}")
+        tenant, shard, _, _ = host.split(".", 3)
+        site = ""
+        if len(parts) >= 4 and parts[0] == "wday" and parts[1] == "cxs":
+            if parts[2].strip().lower() != tenant:
+                raise ValueError(f"Workday CXS path tenant {parts[2]!r} does not match host tenant {tenant!r}")
+            site = parts[3]
+        elif len(parts) >= 2 and _WORKDAY_LOCALE_RE.fullmatch(parts[0]) and parts[1].lower() not in (
+            "job",
+            "jobs",
+            "login",
+            "details",
+            "search",
+        ):
+            site = parts[1]
+        elif parts and parts[0].lower() not in ("job", "jobs", "login", "details", "search", "wday"):
+            site = parts[0]
+        else:
+            mapped = resolve_workday_tenant(tenant)
+            if mapped is not None and mapped[1] == shard:
+                site = mapped[2]
+        if not is_valid_workday_site(site):
+            raise ValueError(f"Workday URL missing valid career site for {host!r}")
+        board_slug = format_workday_board_slug(tenant, shard, site)
+        return ParsedCompanyInput(
+            raw=raw,
+            kind="tier0_url",
+            explicit_provider="workday",
+            explicit_slug=board_slug,
+            candidate_slugs=(tenant,),
+            canonical_stem=strip_brand_suffixes(tenant),
+        )
+
     return None
 
 
@@ -332,6 +447,34 @@ def parse_company_input(raw_company: str) -> ParsedCompanyInput:
         prefix, rest = cleaned.split(":", 1)
         norm_prefix = prefix.strip().lower()
         norm_slug = rest.strip()
+        if norm_prefix == "workday":
+            parsed_wd = parse_workday_board_slug(norm_slug)
+            if parsed_wd is not None:
+                tenant, shard, site = parsed_wd
+                board_slug = format_workday_board_slug(tenant, shard, site)
+                return ParsedCompanyInput(
+                    raw=cleaned,
+                    kind="tier0_url",
+                    explicit_provider="workday",
+                    explicit_slug=board_slug,
+                    candidate_slugs=(tenant,),
+                    canonical_stem=strip_brand_suffixes(tenant),
+                )
+            mapped = resolve_workday_tenant(norm_slug)
+            if mapped is not None:
+                tenant, shard, site = mapped
+                board_slug = format_workday_board_slug(tenant, shard, site)
+                return ParsedCompanyInput(
+                    raw=cleaned,
+                    kind="tier0_url",
+                    explicit_provider="workday",
+                    explicit_slug=board_slug,
+                    candidate_slugs=(tenant,),
+                    canonical_stem=strip_brand_suffixes(tenant),
+                )
+            raise ValueError(
+                f"Workday tenant {norm_slug!r} is not in static WORKDAY_TENANT_MAP; pass full Workday URL"
+            )
         if norm_prefix in ("greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "workable") and is_valid_slug(norm_slug):
             return ParsedCompanyInput(
                 raw=cleaned,
@@ -428,8 +571,16 @@ def verify_slug_ownership(
             )
 
     # Signal 2: Board / company name match (when ATS provides company/board name).
+    effective_board_slug = board_slug
+    curated_workday = False
+    if ats_provider == "workday":
+        parsed_wd = parse_workday_board_slug(board_slug)
+        if parsed_wd is not None:
+            effective_board_slug = parsed_wd[0]
+            curated_workday = resolve_workday_tenant(effective_board_slug) is not None
+
     norm_board = _normalize_company_name(board_name)
-    target_stem = target.canonical_stem or strip_brand_suffixes(board_slug)
+    target_stem = target.canonical_stem or strip_brand_suffixes(effective_board_slug)
     if norm_board and target_stem:
         if norm_board == target_stem or norm_board in target_stem or target_stem in norm_board:
             if len(norm_board) >= 3 and len(target_stem) >= 3:
@@ -439,19 +590,27 @@ def verify_slug_ownership(
             return OwnershipVerification(False, f"conflicting_board_name:{board_name!r}")
 
     # Signal 3: Stripped slug >= 4 characters (after removing hq/app/ai/io suffixes).
-    effective_slug = strip_brand_suffixes(board_slug)
-    raw_slug_norm = re.sub(r"[^a-z0-9]", "", board_slug.lower())
+    effective_slug = strip_brand_suffixes(effective_board_slug)
+    raw_slug_norm = re.sub(r"[^a-z0-9]", "", effective_board_slug.lower())
     slug_matches_target = (
         effective_slug == target_stem
         or raw_slug_norm == re.sub(r"[^a-z0-9]", "", (target.raw if target.kind == "slug" else target_stem).lower())
-        or board_slug.lower() in {c.lower() for c in target.candidate_slugs}
+        or effective_board_slug.lower() in {c.lower() for c in target.candidate_slugs}
     )
+
+    if curated_workday and effective_board_slug.lower() in {c.lower() for c in target.candidate_slugs}:
+        matched_signals.append("curated_workday_map")
 
     if len(effective_slug) >= 4 and slug_matches_target:
         matched_signals.append("slug_gte4")
 
-    # Short (<4 chars after hq/app/ai/io stripping) slugs require strong corroboration (custom host or board name).
-    if len(effective_slug) < 4 and "absolute_url_host" not in matched_signals and "board_name" not in matched_signals:
+    # Short (<4 chars after hq/app/ai/io stripping) slugs require strong corroboration (custom host, board name, or curated map).
+    if (
+        len(effective_slug) < 4
+        and "absolute_url_host" not in matched_signals
+        and "board_name" not in matched_signals
+        and "curated_workday_map" not in matched_signals
+    ):
         return OwnershipVerification(False, f"short_slug_unverified:{board_slug!r}")
 
     if matched_signals:
@@ -477,7 +636,7 @@ def _is_global_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) 
 
 
 def validate_and_resolve_ats_url(url: str) -> tuple[bool, str, tuple[ResolvedTarget, ...]]:
-    """Enforce HTTPS + strict 5-ATS host allowlist + DNS public-IP resolution (SSRF-safe)."""
+    """Enforce HTTPS + strict ATS/Workday host allowlist + DNS public-IP resolution (SSRF-safe)."""
     try:
         parsed = urllib.parse.urlparse(url)
     except Exception as exc:
@@ -489,8 +648,8 @@ def validate_and_resolve_ats_url(url: str) -> tuple[bool, str, tuple[ResolvedTar
         return False, "Embedded URL credentials are forbidden", ()
 
     host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if host not in ALLOWED_ATS_HOSTS:
-        return False, f"Host {host!r} is not in ALLOWED_ATS_HOSTS", ()
+    if not is_allowed_ats_host(host):
+        return False, f"Host {host!r} is not in ALLOWED_ATS_HOSTS or Workday allowlist", ()
 
     try:
         explicit_port = parsed.port
