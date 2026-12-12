@@ -1,12 +1,19 @@
 {
   "actorSpecification": 1,
   "name": "ats-hiring-signals-mcp",
-  "title": "ATS Hiring Signals & Tech Stack Radar (MCP/n8n)",
+  "title": "ATS Jobs Scraper: Greenhouse, Lever, Ashby & Workday MCP",
   "description": "Extract new ATS jobs (onlyNewJobs KV diff) + structured hiring signals, compensation & tech stack demand across Greenhouse, Lever (US/EU), Ashby, SmartRecruiters, Workable & Workday CXS. Pure HTTP (<=512MB RAM), PII-scrubbed, and MCP ready.",
   "seoTitle": "ATS Hiring Signals, Jobs & Tech Stack Radar (MCP / n8n)",
   "seoDescription": "Track new ATS job postings, salary ranges & tech stack hiring signals across Greenhouse, Lever, Ashby, Workable, SmartRecruiters & Workday via MCP.",
+  "categories": [
+    "JOBS",
+    "LEAD_GENERATION",
+    "MCP_SERVERS"
+  ],
   "version": "1.1",
   "buildTag": "latest",
+  "usesStandbyMode": true,
+  "webServerMcpPath": "/mcp",
   "defaultRunOptions": {
     "build": "latest",
     "timeoutSecs": 900,

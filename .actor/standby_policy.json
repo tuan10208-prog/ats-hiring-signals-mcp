@@ -1,0 +1,19 @@
+{
+  "tenancy": "MULTI_TENANT",
+  "memoryMbytes": 512,
+  "idleTimeoutSecs": 30,
+  "desiredRequestsPerActorRun": 4,
+  "maxRequestsPerActorRun": 8,
+  "disableStandbyFieldsOverride": true,
+  "shouldPassActorInput": false,
+  "smoke_call": {
+    "tool": "extract_ats_hiring_signals",
+    "arguments": {
+      "companies": [
+        "https://boards.greenhouse.io/datadog"
+      ],
+      "maxJobsPerCompany": 10,
+      "includeHiringSignals": false
+    }
+  }
+}

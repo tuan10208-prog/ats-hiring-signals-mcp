@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import ast
 from datetime import datetime, timedelta, timezone
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 
-DEFAULT_CATEGORIES = ["AGENTS", "DEVELOPER_TOOLS", "LEAD_GENERATION"]
+DEFAULT_CATEGORIES = ["JOBS", "LEAD_GENERATION", "MCP_SERVERS"]
 DEFAULT_SMOKE_INPUT: dict[str, Any] = {
     "companies": ["linear"],
     "maxJobsPerCompany": 5,
@@ -30,6 +31,7 @@ DEFAULT_SMOKE_INPUT: dict[str, Any] = {
 }
 EXPECTED_REMOTE_URL = "https://mcp.apify.com?tools=aurelia-labs/ats-hiring-signals-mcp"
 EXPECTED_SERVER_NAME = "io.github.tuan10208-prog/ats-hiring-signals-mcp"
+EXPECTED_ICON_URL = "https://raw.githubusercontent.com/tuan10208-prog/ats-hiring-signals-mcp/main/assets/icon.png"
 
 _IGNORED_DIR_NAMES = frozenset(
     {
@@ -48,6 +50,8 @@ _IGNORED_FILE_NAMES = frozenset(
         ".env",
         "COMMERCIAL_VIABILITY_AUDIT.json",
         "WAR_ROOM_SPEC.md",
+        "WAR_ROOM_SPEC_*.md",
+        "WAR_ROOM_SPEC_actor2-standby-multitenant-20261212.md",
     }
 )
 
@@ -106,8 +110,11 @@ def validate_publish_bundle(root: Path) -> list[str]:
     output_path = root / ".actor" / "output_schema.json"
     ppe_path = root / ".actor" / "pay_per_event.json"
     smoke_path = root / ".actor" / "smoke_input.json"
+    standby_policy_path = root / ".actor" / "standby_policy.json"
     license_path = root / "LICENSE"
     readme_path = root / "README.md"
+    req_path = root / "requirements.txt"
+    icon_path = root / "assets" / "icon.png"
     server_path = root / "server.json"
     pyproject_path = root / "pyproject.toml"
     workflow_path = root / "templates" / "github-workflows" / "publish-mcp.yml"
@@ -118,8 +125,11 @@ def validate_publish_bundle(root: Path) -> list[str]:
         output_path,
         ppe_path,
         smoke_path,
+        standby_policy_path,
         license_path,
         readme_path,
+        req_path,
+        icon_path,
         server_path,
         pyproject_path,
         workflow_path,
@@ -135,6 +145,12 @@ def validate_publish_bundle(root: Path) -> list[str]:
         errors.append(f"actor.json title must be 1..63 chars (got {len(title)})")
     if actor_cfg.get("output") != "./output_schema.json":
         errors.append("actor.json output must be './output_schema.json'")
+    if actor_cfg.get("usesStandbyMode") is not True:
+        errors.append("actor.json must enable usesStandbyMode=true for Standby MCP")
+    if actor_cfg.get("webServerMcpPath") != "/mcp":
+        errors.append("actor.json webServerMcpPath must be '/mcp'")
+    if actor_cfg.get("categories") != DEFAULT_CATEGORIES:
+        errors.append(f"actor.json categories must be {DEFAULT_CATEGORIES!r}")
     mem_mb = (actor_cfg.get("defaultRunOptions") or {}).get("memoryMbytes")
     if mem_mb != 512:
         errors.append(f"actor.json defaultRunOptions.memoryMbytes must be 512 (got {mem_mb!r})")
@@ -160,6 +176,39 @@ def validate_publish_bundle(root: Path) -> list[str]:
     smoke_companies = smoke_cfg.get("companies") if isinstance(smoke_cfg, dict) else None
     if not isinstance(smoke_companies, list) or not smoke_companies:
         errors.append(".actor/smoke_input.json must specify a non-empty 'companies' array")
+
+    sp_cfg = _load_json(standby_policy_path)
+    if sp_cfg.get("tenancy") != "MULTI_TENANT":
+        errors.append("standby_policy.json tenancy must be 'MULTI_TENANT'")
+    if sp_cfg.get("memoryMbytes") != 512:
+        errors.append("standby_policy.json memoryMbytes must be 512")
+    if sp_cfg.get("idleTimeoutSecs") != 30:
+        errors.append("standby_policy.json idleTimeoutSecs must be 30")
+    if sp_cfg.get("disableStandbyFieldsOverride") is not True:
+        errors.append("standby_policy.json disableStandbyFieldsOverride must be true")
+    if sp_cfg.get("shouldPassActorInput") is not False:
+        errors.append("standby_policy.json shouldPassActorInput must be false")
+    desired_req = sp_cfg.get("desiredRequestsPerActorRun")
+    max_req = sp_cfg.get("maxRequestsPerActorRun")
+    if not isinstance(desired_req, int) or not isinstance(max_req, int) or desired_req < 1 or max_req < desired_req:
+        errors.append("standby_policy.json desiredRequestsPerActorRun/maxRequestsPerActorRun invalid")
+    sp_smoke = sp_cfg.get("smoke_call") or {}
+    sp_args = sp_smoke.get("arguments") if isinstance(sp_smoke, dict) else {}
+    sp_max_jobs = sp_args.get("maxJobsPerCompany") if isinstance(sp_args, dict) else None
+    if (
+        not isinstance(sp_smoke, dict)
+        or sp_smoke.get("tool") != "extract_ats_hiring_signals"
+        or not isinstance(sp_args, dict)
+        or not sp_args.get("companies")
+        or not isinstance(sp_max_jobs, int)
+        or not (1 <= sp_max_jobs <= 10)
+    ):
+        errors.append("standby_policy.json smoke_call must call extract_ats_hiring_signals with maxJobsPerCompany 1..10")
+
+    if "apify>=4.3.0,<5" not in req_path.read_text(encoding="utf-8"):
+        errors.append("requirements.txt must pin 'apify>=4.3.0,<5'")
+    if not icon_path.read_bytes().startswith(b"\x89PNG"):
+        errors.append("assets/icon.png must be a valid PNG image")
 
     license_text = license_path.read_text(encoding="utf-8")
     if "MIT License" not in license_text or "tuan10208-prog" not in license_text:
@@ -187,7 +236,14 @@ def validate_publish_bundle(root: Path) -> list[str]:
     if manual_start:
         errors.append(f"src must never manually charge apify-actor-start: {manual_start}")
 
-    desc_lines = _first_two_readme_desc_lines(readme_path.read_text(encoding="utf-8"))
+    readme_text = readme_path.read_text(encoding="utf-8")
+    if "](LICENSE)" in readme_text or "](./" in readme_text:
+        errors.append("README.md must use absolute GitHub URLs (never ](LICENSE) or ](./)")
+    h1_idx = next((i for i, ln in enumerate(readme_text.splitlines()) if ln.strip().startswith("# ")), -1)
+    icon_idx = next((i for i, ln in enumerate(readme_text.splitlines()) if EXPECTED_ICON_URL in ln), -1)
+    if icon_idx < 0 or h1_idx < 0 or icon_idx >= h1_idx:
+        errors.append("README.md must place the absolute raw assets/icon.png URL above the '# H1' heading")
+    desc_lines = _first_two_readme_desc_lines(readme_text)
     if len(desc_lines) < 2:
         errors.append("README.md must have >=2 description lines immediately below H1")
     else:
@@ -221,7 +277,12 @@ def collect_actor_source_files(root: Path) -> list[dict[str, str]]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIR_NAMES)
         for fname in sorted(filenames):
-            if fname in _IGNORED_FILE_NAMES or fname.endswith(".pyc") or (fname.startswith("WAR_ROOM_SPEC") and fname.endswith(".md")):
+            if (
+                fname in _IGNORED_FILE_NAMES
+                or any(fnmatch.fnmatchcase(fname, pat) for pat in _IGNORED_FILE_NAMES if "*" in pat)
+                or fname.endswith(".pyc")
+                or (fname.startswith("WAR_ROOM_SPEC") and fname.endswith(".md"))
+            ):
                 continue
             full = Path(dirpath) / fname
             rel = full.relative_to(root).as_posix()
@@ -309,7 +370,9 @@ def build_actor_payloads(root: Path, *, categories: list[str] | None = None) -> 
         "seo_description": str(actor_cfg.get("seoDescription") or ""),
         "version_number": ver_num,
         "build_tag": build_tag,
-        "categories": categories or list(DEFAULT_CATEGORIES),
+        "categories": categories or list(actor_cfg.get("categories") or DEFAULT_CATEGORIES),
+        "uses_standby_mode": bool(actor_cfg.get("usesStandbyMode", True)),
+        "web_server_mcp_path": str(actor_cfg.get("webServerMcpPath") or "/mcp"),
         "default_run_build": str(run_opts.get("build") or build_tag),
         "default_run_memory_mbytes": int(run_opts.get("memoryMbytes") or 512),
         "default_run_timeout": timedelta(seconds=int(run_opts.get("timeoutSecs") or 900)),
@@ -364,6 +427,8 @@ def publish_actor(
         "description": payloads["description"],
         "categories": payloads["categories"],
         "versions": payloads["versions"],
+        "uses_standby_mode": payloads["uses_standby_mode"],
+        "web_server_mcp_path": payloads["web_server_mcp_path"],
         "default_run_build": payloads["default_run_build"],
         "default_run_memory_mbytes": payloads["default_run_memory_mbytes"],
         "default_run_timeout": payloads["default_run_timeout"],
@@ -473,6 +538,9 @@ def main(argv: list[str] | None = None) -> int:
             "actor_slug": f"{args.namespace}/{payloads['name']}",
             "title": payloads["title"],
             "title_length": len(payloads["title"]),
+            "categories": payloads["categories"],
+            "uses_standby_mode": payloads["uses_standby_mode"],
+            "web_server_mcp_path": payloads["web_server_mcp_path"],
             "memory_mbytes": payloads["default_run_memory_mbytes"],
             "source_files_count": len(payloads["versions"][0]["sourceFiles"]),
             "pricing_info": payloads["pricing_info"],

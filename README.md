@@ -1,7 +1,11 @@
-# ATS Hiring Signals & Tech Stack Radar (`aurelia-labs/ats-hiring-signals-mcp`)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/tuan10208-prog/ats-hiring-signals-mcp/main/assets/icon.png" alt="ATS Jobs Scraper: Greenhouse, Lever, Ashby & Workday MCP icon" width="96" height="96" />
+</p>
+
+# ATS Jobs Scraper: Greenhouse, Lever, Ashby & Workday MCP (`aurelia-labs/ats-hiring-signals-mcp`)
 
 Turn any **company watchlist** (domains, ATS URLs, or slugs) into **newly posted jobs (`onlyNewJobs` KV diff) + structured company hiring signals & tech stack radar** — zero browser overhead.
-Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruiters**, **Workable**, and **Workday CXS (Fortune 500)** (`<= 512MB` RAM, `certifi`-pinned TLS), built for GTM/RevOps pipelines, recruiting workflows, and **MCP clients**.
+Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruiters**, **Workable**, and **Workday CXS (Fortune 500)** (`<= 512MB` RAM, `certifi`-pinned TLS), built for GTM/RevOps pipelines, recruiting workflows, and **stdio + Multi-Tenant Apify Standby MCP** clients.
 
 ---
 
@@ -67,7 +71,9 @@ Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruite
 python -m src.main stripe linear.app https://jobs.lever.co/palantir --max-jobs 25 --snapshot-dir ./snapshots
 ```
 
-### Remote Streamable HTTP MCP (`mcp.apify.com`) — Optional Hosted Cloud
+### Remote Streamable HTTP MCP (`mcp.apify.com` / Multi-Tenant Standby `/mcp`) — Optional Hosted Cloud
+
+> **Stateless Standby MCP:** In hosted Standby mode (`/mcp`, `MULTI_TENANT`), tools are strictly stateless (they never read/write KV snapshots and do not accept `onlyNewJobs`, `monitorKey`, or `baselineOnly`). Every billable job/signal is charged per `X-Actor-Request-ID` BEFORE delivery (`$0.002/job`, `$0.01/signal`). For stateful `onlyNewJobs` KV diffing, run the batch Actor or local CLI (`--snapshot-dir`).
 
 ```json
 {

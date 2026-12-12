@@ -1,0 +1,71 @@
+{
+  "concurrent_calls": 8,
+  "board_jobs_fixture": 750,
+  "max_jobs_per_company": 50,
+  "min_jobs_per_call": 50,
+  "total_jobs_delivered": 400,
+  "all_succeeded": true,
+  "errors": [],
+  "elapsed_secs": 4.913,
+  "baseline_rss_bytes": 34922496,
+  "baseline_rss_mb": 33.3,
+  "peak_rss_bytes": 70995968,
+  "peak_rss_mb": 67.71,
+  "post_gc_rss_mb": 41.72,
+  "rss_limit_mb": 360.0,
+  "peak_exceeds_360mb": false,
+  "recommended_standby_policy": {
+    "desiredRequestsPerActorRun": 4,
+    "maxRequestsPerActorRun": 8
+  },
+  "workers": [
+    {
+      "worker": 0,
+      "http_status": 200,
+      "is_error": false,
+      "jobs_count": 50
+    },
+    {
+      "worker": 1,
+      "http_status": 200,
+      "is_error": false,
+      "jobs_count": 50
+    },
+    {
+      "worker": 2,
+      "http_status": 200,
+      "is_error": false,
+      "jobs_count": 50
+    },
+    {
+      "worker": 3,
+      "http_status": 200,
+      "is_error": false,
+      "jobs_count": 50
+    },
+    {
+      "worker": 4,
+      "http_status": 200,
+      "is_error": false,
+      "jobs_count": 50
+    },
+    {
+      "worker": 5,
+      "http_status": 200,
+      "is_error": false,
+      "jobs_count": 50
+    },
+    {
+      "worker": 6,
+      "http_status": 200,
+      "is_error": false,
+      "jobs_count": 50
+    },
+    {
+      "worker": 7,
+      "http_status": 200,
+      "is_error": false,
+      "jobs_count": 50
+    }
+  ]
+}

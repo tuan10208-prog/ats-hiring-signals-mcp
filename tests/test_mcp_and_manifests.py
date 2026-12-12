@@ -19,8 +19,12 @@ from src.mcp_server import handle_mcp_request  # noqa: E402
 class McpAndManifestTests(unittest.TestCase):
     def test_actor_json_title_and_output_schema_invariants(self) -> None:
         actor_json = json.loads((ROOT / ".actor" / "actor.json").read_text(encoding="utf-8"))
+        self.assertEqual(actor_json["title"], "ATS Jobs Scraper: Greenhouse, Lever, Ashby & Workday MCP")
         self.assertLessEqual(len(actor_json["title"]), 63, "Apify title must be <= 63 chars")
         self.assertEqual(actor_json["name"], "ats-hiring-signals-mcp")
+        self.assertEqual(actor_json["categories"], ["JOBS", "LEAD_GENERATION", "MCP_SERVERS"])
+        self.assertIs(actor_json["usesStandbyMode"], True)
+        self.assertEqual(actor_json["webServerMcpPath"], "/mcp")
         self.assertEqual(actor_json["version"], "1.1")
         self.assertEqual(actor_json["defaultRunOptions"]["memoryMbytes"], 512)
         self.assertEqual(actor_json["input"], "./input_schema.json")
@@ -36,13 +40,23 @@ class McpAndManifestTests(unittest.TestCase):
 
         readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("](LICENSE)", readme_text)
-        self.assertNotIn("](templates/github-workflows/publish-mcp.yml)", readme_text)
+        self.assertNotIn("](./", readme_text)
+        self.assertIn(
+            "https://raw.githubusercontent.com/tuan10208-prog/ats-hiring-signals-mcp/main/assets/icon.png",
+            readme_text,
+        )
         self.assertIn("https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/LICENSE", readme_text)
         self.assertIn(
             "https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/templates/github-workflows/publish-mcp.yml",
             readme_text,
         )
         self.assertIn("(https://apify.com/aurelia-labs/ats-hiring-signals-mcp)", readme_text)
+
+        req_txt = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("apify>=4.3.0,<5", req_txt)
+        icon_path = ROOT / "assets" / "icon.png"
+        self.assertTrue(icon_path.is_file())
+        self.assertTrue(icon_path.read_bytes().startswith(b"\x89PNG"))
 
         input_schema = json.loads((ROOT / ".actor" / "input_schema.json").read_text(encoding="utf-8"))
         for req_prop in (

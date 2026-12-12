@@ -129,6 +129,7 @@ class PublishApifyPpeTests(unittest.TestCase):
         self.assertIn(".actor/actor.json", names)
         self.assertIn(".actor/pay_per_event.json", names)
         self.assertIn(".actor/smoke_input.json", names)
+        self.assertIn(".actor/standby_policy.json", names)
         self.assertIn("LICENSE", names)
         self.assertIn("src/main.py", names)
         self.assertIn("server.json", names)
@@ -143,9 +144,9 @@ class PublishApifyPpeTests(unittest.TestCase):
     def test_validate_bundle_catches_bad_title_or_manual_start_charge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "repo"
-            for rel in (".actor", "templates", "src"):
+            for rel in (".actor", "assets", "templates", "src"):
                 shutil.copytree(ROOT / rel, copy_root / rel)
-            for fname in ("README.md", "server.json", "pyproject.toml", "LICENSE"):
+            for fname in ("README.md", "requirements.txt", "server.json", "pyproject.toml", "LICENSE"):
                 shutil.copy2(ROOT / fname, copy_root / fname)
 
             self.assertEqual(validate_publish_bundle(copy_root), [])
