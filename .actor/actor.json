@@ -3,7 +3,7 @@
   "name": "ats-hiring-signals-mcp",
   "title": "ATS Jobs Scraper: Greenhouse, Lever, Ashby & Workday MCP",
   "description": "Extract new ATS jobs (onlyNewJobs KV diff) + structured hiring signals, compensation & tech stack demand across Greenhouse, Lever (US/EU), Ashby, SmartRecruiters, Workable & Workday CXS. Pure HTTP (<=512MB RAM), PII-scrubbed, and MCP ready.",
-  "seoTitle": "ATS Hiring Signals, Jobs & Tech Stack Radar (MCP / n8n)",
+  "seoTitle": "ATS Jobs Scraper | Greenhouse, Lever, Ashby & Workday MCP",
   "seoDescription": "Track new ATS job postings, salary ranges & tech stack hiring signals across Greenhouse, Lever, Ashby, Workable, SmartRecruiters & Workday via MCP.",
   "categories": [
     "JOBS",

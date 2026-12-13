@@ -38,6 +38,22 @@ Pure-HTTP across **Greenhouse**, **Lever (US & EU)**, **Ashby**, **SmartRecruite
 
 ---
 
+## Open Benchmark (Real 0-Credit CLI Evidence)
+
+Reproducible 0-credit CLI run (`python scripts/smoke_live.py`, recorded `2026-12-10T18:40:30Z` — raw output in [`evidence/smoke_live.json`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/evidence/smoke_live.json)): **10/10** public ATS boards extracted across **5 providers** (`greenhouse`, `lever`, `ashby`, `smartrecruiters`, `workable`), **0 email leaks**, **50.45s** total (including `onlyNewJobs` loss check: `linear` 31/31 roles delivered across incremental runs), peak RSS **44.2 MB**. Concurrent Standby MCP load fixture ([`LOAD_TEST_RSS.json`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/LOAD_TEST_RSS.json)): **8 concurrent calls** (`400` jobs) in **4.913s**, peak RSS **67.71 MB** (post-GC `41.72 MB`).
+
+| Company | ATS Provider | Open Roles | Returned (`max=50`) | With Tech Stack | Elapsed | RSS | Email Leaks |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `stripe` | `greenhouse` | 729 | 50 | 8 | 3.36s | 40.2 MB | 0 |
+| `anthropic` | `greenhouse` | 702 | 50 | 50 | 4.14s | 42.9 MB | 0 |
+| `linear` | `ashby` | 31 | 31 | 31 | 0.87s | 40.9 MB | 0 |
+| `palantir` | `lever` | 309 | 50 | 36 | 3.03s | 40.0 MB | 0 |
+| `huggingface` | `workable` | 9 | 9 | 9 | 1.59s | 38.7 MB | 0 |
+| `openai` | `ashby` | 895 | 50 | 50 | 4.78s | 44.2 MB | 0 |
+| `BoschGroup` | `smartrecruiters` | 5075 | 50 | 5 | 26.64s | 41.1 MB | 0 |
+
+---
+
 ## Pay-Per-Event (PPE) Pricing — Optional Cloud Hosting
 
 > **Free MIT Local Edition vs. Optional Cloud:** The local **stdio MCP server** (`python -m src.mcp_server`) and **local CLI** (`python -m src.main`) are **100% free and open-source under the [MIT License](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/LICENSE)** (zero credits, zero charges). Hosted **Apify Store** execution ([`apify.com/aurelia-labs/ats-hiring-signals-mcp`](https://apify.com/aurelia-labs/ats-hiring-signals-mcp) / [`mcp.apify.com`](https://mcp.apify.com?tools=aurelia-labs/ats-hiring-signals-mcp)) is an **optional managed cloud** deployment billed per event:
