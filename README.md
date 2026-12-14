@@ -101,9 +101,13 @@ python -m src.main stripe linear.app https://jobs.lever.co/palantir --max-jobs 2
 }
 ```
 
-### Ready-to-Import n8n Automation Template (Daily Hiring & Tech-Stack Slack Alert)
+### ⚡ Ready-to-Import n8n Automation Template
 
-Import [`templates/n8n/ats-competitor-hiring-slack-alert.n8n.json`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/templates/n8n/ats-competitor-hiring-slack-alert.n8n.json) directly into **n8n** (`Workflows -> Import from File`), set `APIFY_API_TOKEN` and `SLACK_WEBHOOK_URL`, and get daily incremental (`onlyNewJobs: true`) competitor hiring & tech-stack alerts across Greenhouse, Lever, Ashby, SmartRecruiters, Workable, and Workday CXS.
+Turn your competitor watchlist into a daily Slack or Discord hiring digest in 60 seconds with [`n8n_workflows/ats_hiring_signals_slack_digest.json`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/n8n_workflows/ats_hiring_signals_slack_digest.json):
+
+1. Open [ATS Jobs Scraper: Greenhouse, Lever, Ashby & Workday MCP on Apify Store](https://apify.com/aurelia-labs/ats-hiring-signals-mcp) and copy your API token (**Apify includes `$5/mo` in free platform credits** — enough for up to 2,500 incremental `onlyNewJobs` role alerts at `$0.002`/job + `$0.01`/company hiring signal).
+2. In **n8n**, click **Workflows -> Import from File** and upload [`ats_hiring_signals_slack_digest.json`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/n8n_workflows/ats_hiring_signals_slack_digest.json).
+3. Set `APIFY_API_TOKEN` and `SLACK_WEBHOOK_URL` (or enable the optional Discord node with `DISCORD_WEBHOOK_URL`), customize `companies` and `monitorKey`, and run daily (`onlyNewJobs: true`) for incremental role, salary-band, and tech-stack alerts across Greenhouse, Lever, Ashby, SmartRecruiters, Workable, and Workday CXS.
 
 ---
 
