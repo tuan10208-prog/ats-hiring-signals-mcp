@@ -1,0 +1,283 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "record_type": {
+        "type": "string",
+        "title": "Record Type",
+        "description": "Record type: 'job' for open job postings or 'company_signal' for synthesized company hiring intelligence."
+      },
+      "job_uid": {
+        "type": "string",
+        "title": "Job UID",
+        "description": "Canonical deduplication ID across ATS provider, board slug, and posting ID."
+      },
+      "id": {
+        "type": "string",
+        "title": "Job ID",
+        "description": "Provider-specific job identifier."
+      },
+      "ats_provider": {
+        "type": "string",
+        "title": "ATS Provider",
+        "description": "Source ATS platform (greenhouse, lever, lever_eu, ashby, smartrecruiters, workable, workday)."
+      },
+      "board_slug": {
+        "type": "string",
+        "title": "Board Slug",
+        "description": "Verified ATS board slug."
+      },
+      "company": {
+        "type": "string",
+        "title": "Company",
+        "description": "Company or board display name."
+      },
+      "title": {
+        "type": "string",
+        "title": "Job Title",
+        "description": "Open job posting title."
+      },
+      "department": {
+        "type": "string",
+        "title": "Department",
+        "description": "Normalized department name."
+      },
+      "team": {
+        "type": "string",
+        "title": "Team",
+        "description": "Sub-team or functional group."
+      },
+      "location": {
+        "type": "string",
+        "title": "Location",
+        "description": "Job location text."
+      },
+      "workplace_type": {
+        "type": "string",
+        "title": "Workplace Type",
+        "description": "Workplace mode (remote, hybrid, onsite, unspecified)."
+      },
+      "employment_type": {
+        "type": "string",
+        "title": "Employment Type",
+        "description": "Employment commitment type."
+      },
+      "seniority": {
+        "type": "string",
+        "title": "Seniority",
+        "description": "Inferred seniority level."
+      },
+      "published_at": {
+        "type": "string",
+        "title": "Published At",
+        "description": "ISO-8601 UTC posting publish timestamp."
+      },
+      "updated_at": {
+        "type": "string",
+        "title": "Updated At",
+        "description": "ISO-8601 UTC posting update timestamp."
+      },
+      "tech_stack": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "title": "Tech Stack",
+        "description": "Technologies and skills detected in the job posting."
+      },
+      "compensation": {
+        "type": "object",
+        "title": "Compensation",
+        "description": "Structured salary range and equity metadata when disclosed."
+      },
+      "source_url": {
+        "type": "string",
+        "title": "URL",
+        "description": "Public job posting URL or company ATS board URL."
+      },
+      "apply_url": {
+        "type": "string",
+        "title": "Apply URL",
+        "description": "Direct application URL for the job posting."
+      },
+      "description_text": {
+        "type": "string",
+        "title": "Description Text",
+        "description": "Clean PII-scrubbed plain-text job description."
+      },
+      "is_new": {
+        "type": "boolean",
+        "title": "Is New",
+        "description": "Whether the posting is new relative to the previous snapshot."
+      },
+      "metadata": {
+        "type": "object",
+        "title": "Metadata",
+        "description": "Additional provider metadata with recruiter PII stripped."
+      },
+      "input_company": {
+        "type": "string",
+        "title": "Input Company",
+        "description": "Original company target string supplied in Actor input."
+      },
+      "board_url": {
+        "type": "string",
+        "title": "Board URL",
+        "description": "Public ATS board URL."
+      },
+      "synthesized_at": {
+        "type": "string",
+        "title": "Synthesized At",
+        "description": "UTC timestamp when the company hiring signal was synthesized."
+      },
+      "total_open_roles": {
+        "type": "integer",
+        "title": "Total Open Roles",
+        "description": "Total open roles listed on the ATS board."
+      },
+      "extracted_jobs_count": {
+        "type": "integer",
+        "title": "Extracted Jobs Count",
+        "description": "Number of matched jobs delivered in this run."
+      },
+      "new_jobs_count": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "title": "New Jobs Count",
+        "description": "Count of newly discovered jobs when snapshot tracking is active."
+      },
+      "previous_open_roles": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "title": "Previous Open Roles",
+        "description": "Open role count from the prior snapshot."
+      },
+      "net_open_roles_delta": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "title": "Net Open Roles Delta",
+        "description": "Change in total open roles since the prior snapshot."
+      },
+      "department_velocity": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "title": "Department Velocity",
+        "description": "Top hiring departments ranked by open role share."
+      },
+      "seniority_mix": {
+        "type": "object",
+        "title": "Seniority Mix",
+        "description": "Breakdown of extracted roles by inferred seniority."
+      },
+      "workplace_mix": {
+        "type": "object",
+        "title": "Workplace Mix",
+        "description": "Remote, hybrid, and onsite distribution."
+      },
+      "top_locations": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "title": "Top Locations",
+        "description": "Most frequent job locations."
+      },
+      "top_tech_stack": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "title": "Top Tech Stack",
+        "description": "Most demanded technologies across extracted jobs."
+      },
+      "category_stack_counts": {
+        "type": "object",
+        "title": "Category Stack Counts",
+        "description": "Aggregated technology demand counts by category."
+      },
+      "compensation_coverage": {
+        "type": "object",
+        "title": "Compensation Coverage",
+        "description": "Pay transparency rate, equity mentions, and sample salary bands."
+      },
+      "posting_velocity": {
+        "type": "object",
+        "title": "Posting Velocity",
+        "description": "Counts of roles posted in the last 7 and 30 days."
+      },
+      "strategic_signals": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "title": "Strategic Signals",
+        "description": "Grounded hiring takeaways synthesized from observed counts."
+      }
+    },
+    "additionalProperties": true
+  },
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "transformation": {
+        "fields": [
+          "record_type",
+          "company",
+          "ats_provider",
+          "title",
+          "location",
+          "workplace_type",
+          "tech_stack",
+          "source_url"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "record_type": {
+            "label": "Type",
+            "format": "text"
+          },
+          "company": {
+            "label": "Company",
+            "format": "text"
+          },
+          "ats_provider": {
+            "label": "ATS",
+            "format": "text"
+          },
+          "title": {
+            "label": "Job Title",
+            "format": "text"
+          },
+          "location": {
+            "label": "Location",
+            "format": "text"
+          },
+          "workplace_type": {
+            "label": "Workplace",
+            "format": "text"
+          },
+          "tech_stack": {
+            "label": "Tech Stack",
+            "format": "array"
+          },
+          "source_url": {
+            "label": "URL",
+            "format": "link"
+          }
+        }
+      }
+    }
+  }
+}

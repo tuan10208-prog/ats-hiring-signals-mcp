@@ -224,6 +224,65 @@ class McpAndManifestTests(unittest.TestCase):
         self.assertEqual(ext_payload["companies"][0]["jobs"][0]["id"], "R999")
         self.assertIn("Rust", ext_payload["companies"][0]["jobs"][0]["tech_stack"])
 
+    def test_dataset_schema_overview_matches_real_job_and_signal_keys(self) -> None:
+        from src.adapters import CompanyExtractionResult, _build_job_record
+        from src.signals import synthesize_company_signal
+
+        actor_json = json.loads((ROOT / ".actor" / "actor.json").read_text(encoding="utf-8"))
+        self.assertEqual((actor_json.get("storages") or {}).get("dataset"), "./dataset_schema.json")
+        ds_path = ROOT / ".actor" / "dataset_schema.json"
+        self.assertTrue(ds_path.is_file())
+        ds = json.loads(ds_path.read_text(encoding="utf-8"))
+        self.assertEqual(ds.get("actorSpecification"), 1)
+
+        overview = (ds.get("views") or {}).get("overview") or {}
+        fields = (overview.get("transformation") or {}).get("fields") or []
+        self.assertTrue(6 <= len(fields) <= 8)
+        display = overview.get("display") or {}
+        self.assertEqual(display.get("component"), "table")
+        props = display.get("properties") or {}
+        schema_props = (ds.get("fields") or {}).get("properties") or {}
+
+        sample_job = _build_job_record(
+            ats_provider="ashby",
+            board_slug="linear",
+            raw_id="j1",
+            company="Linear",
+            title="Product Engineer",
+            department="Product",
+            team="Core",
+            location="Remote",
+            workplace_type="remote",
+            employment_type="FullTime",
+            published_at="2026-12-09T00:00:00Z",
+            updated_at="2026-12-09T00:00:00Z",
+            source_url="https://jobs.ashbyhq.com/linear/j1",
+            apply_url="https://jobs.ashbyhq.com/linear/j1/application",
+            description_text="Python and TypeScript",
+        )
+        sample_signal = synthesize_company_signal(
+            CompanyExtractionResult(
+                input_raw="linear",
+                status="extracted",
+                ats_provider="ashby",
+                board_slug="linear",
+                board_name="Linear",
+                board_url="https://jobs.ashbyhq.com/linear",
+                total_open_roles=1,
+                matched_jobs_total=1,
+                jobs=[sample_job],
+            )
+        )
+        assert sample_signal is not None
+        for col in fields:
+            self.assertIn(col, sample_job)
+            self.assertIn(col, schema_props)
+            self.assertIn(col, props)
+            self.assertTrue(props[col].get("label"))
+            self.assertIn(props[col].get("format"), {"text", "link", "number", "boolean", "array"})
+        for k in sample_signal:
+            self.assertIn(k, schema_props)
+
 
 if __name__ == "__main__":
     unittest.main()

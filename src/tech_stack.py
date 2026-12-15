@@ -446,6 +446,28 @@ _SOCIAL_PROOF_RE: re.Pattern[str] = re.compile(
     r")"
 )
 
+_SOCIAL_PROOF_TRIGGER_WORDS: tuple[str, ...] = (
+    "trusted",
+    "loved",
+    "chosen",
+    "adopted",
+    "backed",
+    "funded",
+    "used",
+    "relied",
+    "choice",
+    "include",
+    "companies",
+    "customers",
+    "clients",
+    "enterprises",
+    "organizations",
+    "startups",
+    "brands",
+    "unicorns",
+    "leaders",
+)
+
 _SELF_LEGAL_SUFFIX_RE: re.Pattern[str] = re.compile(
     r"\b(?:inc|incorporated|llc|ltd|limited|corp|corporation|gmbh|ag|sa|plc|pbc|group|holdings|technologies|technology|labs)\b",
     re.IGNORECASE,
@@ -456,6 +478,9 @@ def strip_social_proof_boilerplate(text: str) -> str:
     """Remove customer-list, investor-list, and social-proof clauses prior to tech stack matching."""
     if not text:
         return ""
+    low = text.lower()
+    if not any(tok in low for tok in _SOCIAL_PROOF_TRIGGER_WORDS):
+        return text
     return _SOCIAL_PROOF_RE.sub(" ", text)
 
 
