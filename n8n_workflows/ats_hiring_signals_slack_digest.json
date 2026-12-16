@@ -3,6 +3,38 @@
   "nodes": [
     {
       "parameters": {
+        "content": "## Daily ATS Hiring Signals & Tech Stack Digest\n\n### How it works\nEvery morning at 09:00, this workflow polls **AURELIA ATS Hiring Signals & Tech Stack Radar** across Greenhouse, Lever (US/EU), Ashby, SmartRecruiters, Workable, and Workday CXS (`onlyNewJobs: true`). It separates PII-scrubbed new job openings from per-company hiring velocity and engineering tech stack counts, builds a clean Slack/Discord digest, and posts updates only when new roles appear.\n\n### Setup\n1. Create an n8n **Query Auth** credential (`Name: token`, `Value: your Apify API token`) and attach it to **Run ATS Hiring Signals (onlyNewJobs)**.\n2. Replace `REPLACE_WITH_YOUR_WEBHOOK` in **Send Slack Digest** (or enable Discord and paste your webhook URL).\n3. Run once with `baselineOnly: true` if you want to skip already-open jobs before tracking daily net-new roles.\n\n### Customization\nUpdate the `companies` array with target slugs or direct board URLs (such as `stripe`, `linear`, or `https://jobs.lever.co/palantir`).",
+        "height": 420,
+        "width": 520,
+        "color": 5
+      },
+      "id": "ats10001-0001-4000-8000-000000000101",
+      "name": "Workflow Overview & Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -360,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Step 1-2: Extract & Digest\nPulls normalized net-new openings and builds Slack + Discord summaries without raw PII.",
+        "height": 180,
+        "width": 440,
+        "color": 4
+      },
+      "id": "ats10001-0001-4000-8000-000000000102",
+      "name": "Step Guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        420,
+        60
+      ]
+    },
+    {
+      "parameters": {
         "rule": {
           "interval": [
             {
@@ -26,21 +58,14 @@
       "parameters": {
         "method": "POST",
         "url": "https://api.apify.com/v2/acts/aurelia-labs~ats-hiring-signals-mcp/run-sync-get-dataset-items",
-        "sendQuery": true,
-        "queryParameters": {
-          "parameters": [
-            {
-              "name": "token",
-              "value": "={{ $env.APIFY_API_TOKEN }}"
-            }
-          ]
-        },
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "{\n  \"companies\": [\n    \"stripe\",\n    \"linear\",\n    \"https://jobs.lever.co/palantir\"\n  ],\n  \"onlyNewJobs\": true,\n  \"maxJobsPerCompany\": 25,\n  \"includeHiringSignals\": true,\n  \"includeWorkableDetails\": true,\n  \"baselineOnly\": false,\n  \"monitorKey\": \"n8n-daily-hiring-digest\"\n}",
         "options": {
           "timeout": 300000
-        }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth"
       },
       "id": "ats10001-0001-4000-8000-000000000002",
       "name": "Run ATS Hiring Signals (onlyNewJobs)",
@@ -100,7 +125,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "url": "https://hooks.slack.com/services/REPLACE_WITH_YOUR_WEBHOOK",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ text: $json.slack_text }) }}",
@@ -118,7 +143,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $env.DISCORD_WEBHOOK_URL }}",
+        "url": "https://discord.com/api/webhooks/REPLACE_WITH_YOUR_WEBHOOK",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ content: $json.discord_content }) }}",
@@ -134,7 +159,7 @@
       ],
       "disabled": true,
       "notesInFlow": true,
-      "notes": "Enable this node and set DISCORD_WEBHOOK_URL to post the daily digest to Discord."
+      "notes": "Enable this node and set your Discord webhook URL to post the daily digest to Discord."
     }
   ],
   "connections": {
