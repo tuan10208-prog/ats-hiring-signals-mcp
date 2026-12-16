@@ -9,6 +9,26 @@
     "url": "https://github.com/tuan10208-prog/ats-hiring-signals-mcp",
     "source": "github"
   },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/tuan10208-prog/ats-hiring-signals-mcp/main/assets/icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "512x512"
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/tuan10208-prog/ats-hiring-signals-mcp/releases/download/v1.1.0/ats-hiring-signals-mcp.mcpb",
+      "version": "1.1.0",
+      "fileSha256": "3f4899063f59bb86464bd2261e7d4e58586f42708386e57bc589ab7daeda218f",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
   "remotes": [
     {
       "type": "streamable-http",

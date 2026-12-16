@@ -283,6 +283,39 @@ class McpAndManifestTests(unittest.TestCase):
         for k in sample_signal:
             self.assertIn(k, schema_props)
 
+    def test_deterministic_mcpb_build_allowlist_and_server_json_sha256(self) -> None:
+        import io
+        import zipfile
+        from scripts.build_mcpb import FIXED_TIMESTAMP, build_mcpb_bytes
+
+        bytes_a, files_a, sha_a = build_mcpb_bytes(ROOT)
+        bytes_b, files_b, sha_b = build_mcpb_bytes(ROOT)
+        self.assertEqual(sha_a, sha_b)
+        self.assertEqual(bytes_a, bytes_b)
+        self.assertEqual(files_a, files_b)
+
+        with zipfile.ZipFile(io.BytesIO(bytes_a), "r") as zf:
+            infos = zf.infolist()
+            names = [info.filename for info in infos]
+            self.assertTrue(all(info.date_time == FIXED_TIMESTAMP for info in infos))
+            for req in ("manifest.json", "LICENSE", "README.md", "pyproject.toml", "requirements.txt", "assets/icon.png", "src/mcp_server.py"):
+                self.assertIn(req, names)
+            for forbidden in (".env", "server.json", "WAR_ROOM_SPEC", ".git/", ".venv/", "tests/", "dist/"):
+                self.assertFalse(any(forbidden in n for n in names), msg=f"Unexpected {forbidden} in .mcpb: {names}")
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            self.assertEqual(manifest["manifest_version"], "0.4")
+            self.assertEqual(manifest["version"], "1.1.0")
+            self.assertEqual(manifest["server"]["type"], "uv")
+            self.assertEqual(manifest["server"]["entry_point"], "src/mcp_server.py")
+            tool_names = [t["name"] for t in manifest["tools"]]
+            self.assertEqual(tool_names, ["extract_ats_hiring_signals", "discover_company_ats"])
+
+        server_cfg = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        self.assertEqual(server_cfg["version"], "1.1.0")
+        self.assertEqual(server_cfg["packages"][0]["registryType"], "mcpb")
+        self.assertEqual(server_cfg["packages"][0]["fileSha256"], sha_a)
+        self.assertEqual(server_cfg["icons"][0]["sizes"], ["512x512"])
+
 
 if __name__ == "__main__":
     unittest.main()

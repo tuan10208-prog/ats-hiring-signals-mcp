@@ -10,4 +10,8 @@ COMMERCIAL_VIABILITY_AUDIT.json
 WAR_ROOM_SPEC.md
 WAR_ROOM_SPEC*.md
 evidence/
+dist/
+*.mcpb
+build/
+*.egg-info/
 

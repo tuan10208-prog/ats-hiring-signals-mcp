@@ -70,6 +70,14 @@ Reproducible 0-credit CLI run (`python scripts/smoke_live.py`, recorded `2026-12
 
 ## 1-Click MCP Setup
 
+**Zero-Token Quick Try (1-Line Local MCP via `uvx` — no API token required):**
+
+```bash
+uvx --from git+https://github.com/tuan10208-prog/ats-hiring-signals-mcp ats-hiring-signals-mcp
+```
+
+One-click MCP Bundle: [`ats-hiring-signals-mcp.mcpb`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/releases/download/v1.1.0/ats-hiring-signals-mcp.mcpb) (SHA-256 verified in [`server.json`](https://github.com/tuan10208-prog/ats-hiring-signals-mcp/blob/main/server.json)).
+
 ### Local JSON-RPC 2.0 Stdio MCP (`src/mcp_server.py`) — Free (MIT)
 
 ```json
